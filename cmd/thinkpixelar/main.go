@@ -29,6 +29,13 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	authenticate, err := httpadapter.NewLocalAuthentication(cfg, clock.UTC{})
+	if err != nil {
+		return err
+	}
+	if cfg.Authentication.Mode == config.AuthenticationLocal {
+		logger.Warn("local API authentication enabled for development/test only", "authentication_mode", config.AuthenticationLocal)
+	}
 	tracing, err := telemetry.NewTracing(telemetry.TraceOptions{ServiceName: "thinkpixelar", Environment: string(cfg.Environment), SetGlobal: true})
 	if err != nil {
 		return err
@@ -48,7 +55,7 @@ func run(logger *slog.Logger) error {
 		}
 		defer agentd.Close()
 	}
-	server, err := httpadapter.NewServer(httpadapter.Options{Config: cfg.HTTP, Clock: clock.UTC{}, Logger: logger, Tracer: tracing.Tracer("thinkpixelar/http"), Metrics: telemetry.NewMetrics()})
+	server, err := httpadapter.NewServer(httpadapter.Options{Config: cfg.HTTP, Clock: clock.UTC{}, Logger: logger, Tracer: tracing.Tracer("thinkpixelar/http"), Metrics: telemetry.NewMetrics(), AuthenticateSession: authenticate})
 	if err != nil {
 		return err
 	}

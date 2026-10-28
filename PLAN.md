@@ -1468,7 +1468,8 @@ resources and document stronger-infrastructure qualification separately.
    startup/thread/turn/event/interrupt path. Pin the runtime OCI digest; dynamic
    marketplace resolution is not a prerequisite.
 3. Expose Session → Execution → SSE → result with bounded LocalAuthority and
-   explicit local authentication. This is the first standalone working slice.
+   explicit local authentication (API-002 now wired into the binary; application
+   services/workers still need composition). This is the first standalone working slice.
 4. Persist `/workspace` and required Codex state using the smallest conforming
    CSI/PVC WorkspaceProvider. Checkpoint, suspend, delete the sandbox, reconstruct
    and continue the same Session with fresh authority and single-writer fencing.
@@ -1657,7 +1658,7 @@ Exit when Codex passes the defined adapter conformance suite inside the Kubernet
 
 Implement:
 
-- public Session API (SES-001 durable creation and local runtime resolution implemented; authentication composition, retrieval, close and Workspace materialization remain);
+- public Session API (SES-001 durable creation and local runtime resolution implemented; API-002 supplies explicit local authentication in the binary, while service/policy composition, production OIDC, retrieval, close and Workspace materialization remain);
 - Execution API (EXE-001 local creation and durable admission plus EXE-002 immutable grant/runtime binding and reconstruction plus EXE-003 status retrieval and EXE-004 durable signal acceptance implemented; authentication/policy composition, materialization, signal delivery, cancellation and AG admission remain);
 - SSE events (EVT-001/EVT-002 Session and Execution replay/live streams implemented; harness publication and executable authentication/disclosure wiring remain);
 - LocalAuthority (AUT-001 bounded admission, AUT-002 immutable grants with cancellation/expiry validation, and AUT-003 mode telemetry/deployment diagnostics implemented; terminal reporting and API/Execution composition remain);

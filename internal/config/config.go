@@ -94,9 +94,10 @@ func redactedValue(value string) string {
 
 // Config is the process-level configuration owned by ThinkPixelAR.
 type Config struct {
-	Environment Environment    `json:"environment"`
-	HTTP        HTTPConfig     `json:"http"`
-	Database    DatabaseConfig `json:"database"`
+	Environment    Environment          `json:"environment"`
+	HTTP           HTTPConfig           `json:"http"`
+	Database       DatabaseConfig       `json:"database"`
+	Authentication AuthenticationConfig `json:"authentication"`
 }
 
 type HTTPConfig struct {
@@ -116,7 +117,8 @@ type DatabaseConfig struct {
 // validation rejects the loopback listener and missing database URL.
 func Default() Config {
 	return Config{
-		Environment: EnvironmentDevelopment,
+		Environment:    EnvironmentDevelopment,
+		Authentication: AuthenticationConfig{Mode: AuthenticationDisabled},
 		HTTP: HTTPConfig{
 			ListenAddress:     "127.0.0.1:8080",
 			ReadHeaderTimeout: Duration(5 * time.Second),
@@ -183,6 +185,7 @@ func applyEnvironment(config *Config, lookup func(string) (string, bool)) error 
 	stringValue(lookup, EnvEnvironment, func(value string) { config.Environment = Environment(value) })
 	stringValue(lookup, EnvListenAddress, func(value string) { config.HTTP.ListenAddress = value })
 	stringValue(lookup, EnvDatabaseURL, func(value string) { config.Database.URL = NewSecret(value) })
+	applyAuthenticationEnvironment(&config.Authentication, lookup)
 
 	durations := []struct {
 		name   string
@@ -218,6 +221,9 @@ func (c Config) Validate() error {
 	case EnvironmentDevelopment, EnvironmentTest, EnvironmentProduction:
 	default:
 		return errors.New("environment must be development, test, or production")
+	}
+	if err := c.validateAuthentication(); err != nil {
+		return err
 	}
 
 	host, port, err := net.SplitHostPort(c.HTTP.ListenAddress)
@@ -272,6 +278,9 @@ func (c Config) Validate() error {
 
 // RedactText removes exact loaded secret values from a diagnostic string.
 func (c Config) RedactText(value string) string {
+	if c.Authentication.Token.IsSet() {
+		value = strings.ReplaceAll(value, c.Authentication.Token.Reveal(), "[REDACTED]")
+	}
 	if c.Database.URL.IsSet() {
 		value = strings.ReplaceAll(value, c.Database.URL.Reveal(), "[REDACTED]")
 		if databaseURL, err := url.Parse(c.Database.URL.Reveal()); err == nil && databaseURL.User != nil {

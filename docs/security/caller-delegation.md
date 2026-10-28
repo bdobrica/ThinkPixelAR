@@ -123,6 +123,13 @@ If enabled, AR accepts bounded objective/input references, verifies the caller, 
 
 Standalone `LocalAuthority` derives tenant/principal only from AR's verified caller context. There is no OBO call to AG, and telemetry states `authority_mode=local`. Local mode does not accept caller identity from JSON and does not imply enterprise delegation.
 
+For development/test only, an explicit loopback-only local API authentication
+mode verifies a finite-lived operator-configured bearer credential and maps it to
+one fixed tenant/subject. The principal digest binds the local API issuer namespace,
+tenant and subject, independently of token rotation. It grants no execution
+authority and never substitutes for OIDC in production. See
+[configuration and restrictions](../configuration.md#local-api-authentication-for-the-standalone-demo).
+
 ## Downstream propagation
 
 AR does not forward caller/OBO tokens into the Sandbox or to LLMGW/TG. For execution-local gateway use, a trusted issuer creates a separate Execution-scoped credential bound to tenant, Session, Run/Execution, audience, narrow capability, expiry, and applicable fence. TG performs its own authorization and obtains downstream credentials; it may use signed delegation evidence/reference, but not a sandbox-editable actor chain.

@@ -54,6 +54,11 @@ secret mechanism instead of placing it in a file.
 | `THINKPIXELAR_HTTP_IDLE_TIMEOUT` | Positive Go duration, at most 10 minutes. |
 | `THINKPIXELAR_HTTP_SHUTDOWN_TIMEOUT` | Positive Go duration, at most 10 minutes. |
 | `THINKPIXELAR_DATABASE_URL` | PostgreSQL URL; treated as `Restricted`. |
+| `THINKPIXELAR_AUTH_MODE` | `disabled` (default) or explicit `local` API authentication. |
+| `THINKPIXELAR_AUTH_TOKEN` | Local API bearer credential: 32 random bytes encoded as unpadded base64url; treated as `Restricted`. |
+| `THINKPIXELAR_AUTH_TENANT_ID` | Fixed local caller tenant, a canonical UUIDv7. |
+| `THINKPIXELAR_AUTH_SUBJECT` | Fixed stable local caller identifier, 1–128 characters (`A-Z`, `a-z`, digits, `.`, `_`, `:`, `@`, `-`; first character alphanumeric). |
+| `THINKPIXELAR_AUTH_EXPIRES_AT` | Absolute RFC3339 credential expiry, in the next 24 hours at startup. |
 
 ## Safe defaults and production validation
 
@@ -71,3 +76,55 @@ boundary that opens the database connection. Whole configuration objects and
 process environments must not be logged. This supports, but does not replace,
 the recursive logging redaction required by ENG-005 and the normative
 [data-classification contract](security/data-classification.md).
+
+## Local API authentication for the standalone demo
+
+`API-002` supplies one explicitly configured local caller. It requires the
+`development` or `test` environment and a literal loopback listener (`127.0.0.1`
+or `::1`, for example). Production, wildcard listeners, DNS hostnames, incomplete
+credentials and expired credentials fail startup. Supplying credentials without
+selecting `local` also fails; there is no default token or authentication fallback.
+
+The equivalent JSON object is `authentication` with fields `mode`, `token`,
+`tenant_id`, `subject`, and `expires_at`. Prefer injecting the token through the
+environment instead of saving it in a configuration file. The existing secret
+wrapper and diagnostic redaction also cover this token.
+
+For a local Linux development shell:
+
+```sh
+export THINKPIXELAR_ENVIRONMENT=development
+export THINKPIXELAR_HTTP_LISTEN_ADDRESS=127.0.0.1:8080
+export THINKPIXELAR_AUTH_MODE=local
+export THINKPIXELAR_AUTH_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+export THINKPIXELAR_AUTH_TENANT_ID=018bcfe5-6800-7000-8000-000000000001
+export THINKPIXELAR_AUTH_SUBJECT=demo-operator
+export THINKPIXELAR_AUTH_EXPIRES_AT="$(date -u -d '+1 hour' +%Y-%m-%dT%H:%M:%SZ)"
+go run ./cmd/thinkpixelar
+```
+
+Send `Authorization: Bearer <token>` on application requests. The credential is
+accepted only from a loopback peer, in one Authorization header, before the fixed
+expiry. Identity comes exclusively from operator configuration; request bodies,
+query parameters and forwarding/identity headers cannot select a caller. Existing
+SSE handlers repeat authentication while streaming, so expiry ends access. Rotate
+or retire the credential by replacing configuration and restarting the process;
+restart does not extend its absolute expiry. Keep tenant and subject unchanged
+when rotating to preserve the caller identity used for ownership/idempotency.
+
+This is a single-operator development mechanism, not OIDC, delegation or Run
+authority. It must not be exposed through a reverse proxy or delivered to a
+sandbox. Normal application authorization and LocalAuthority admission remain
+required. Production OIDC/JWT verification is still `API-001`.
+
+The binary now connects this authenticator to all implemented Session/Execution
+routes. Its Session/Execution services and lifecycle workers are not yet composed:
+valid authentication reaches a `503` unavailable response, while missing/invalid
+authentication returns `401`. Health/metrics and authority diagnostics retain
+their existing behavior. This change does not by itself complete the standalone
+MVP.
+
+Verification: `go test -race ./internal/config ./internal/adapters/http ./cmd/thinkpixelar`
+checks configuration, identity spoofing, token rotation/expiry, route enforcement,
+and real process startup/shutdown including production rejection and token-free
+diagnostics. Database/Kata continuation is outside this authentication check.
