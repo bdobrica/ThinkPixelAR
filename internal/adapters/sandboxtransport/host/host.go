@@ -39,6 +39,7 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 	v1 "k8s.io/api/core/v1"
 	networking "k8s.io/api/networking/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -69,6 +70,7 @@ type Config struct {
 	CapabilityDigest                                       string
 	Tenants                                                []primitives.ID
 	Bindings                                               []Binding
+	Demo                                                   *DemoConfig
 }
 
 type Host struct {
@@ -78,6 +80,7 @@ type Host struct {
 	db       *sql.DB
 	evidence *agentsandbox.HomelabVerifier
 	maintain func(context.Context)
+	demo     *demoLane
 }
 
 func read(path string, limit int64, private bool) ([]byte, error) {
@@ -112,7 +115,7 @@ func Load(path string) (Config, error) {
 	}
 	d := json.NewDecoder(bytes.NewReader(b))
 	d.DisallowUnknownFields()
-	if d.Decode(&c) != nil || d.Decode(new(any)) != io.EOF || c.Version != 1 || c.Mode != "local" || len(c.Bindings) == 0 || len(c.Bindings) > 128 || len(c.Tenants) == 0 || len(c.Tenants) > 128 {
+	if d.Decode(&c) != nil || d.Decode(new(any)) != io.EOF || c.Version != 1 || c.Mode != "local" || (len(c.Bindings) == 0 && c.Demo == nil) || len(c.Bindings) > 128 || len(c.Tenants) == 0 || len(c.Tenants) > 128 {
 		return Config{}, ErrHost
 	}
 	seen := map[primitives.ID]bool{}
@@ -168,6 +171,12 @@ func Open(ctx context.Context, path string, database config.Secret, kc config.Ku
 	if err != nil {
 		return nil, err
 	}
+	if c.Demo != nil {
+		h.demo, err = newDemoLane(c, conn)
+		if err != nil {
+			return nil, err
+		}
+	}
 	bindings, err := postgres.NewSandboxBindings(h.db)
 	if err != nil {
 		return nil, err
@@ -191,6 +200,11 @@ func Open(ctx context.Context, path string, database config.Secret, kc config.Ku
 		}
 		for _, b := range c.Bindings {
 			if b.TenantID == r.Scope.TenantID && b.SandboxID == r.Scope.SandboxID && b.RequestDigest == digest {
+				return b, nil
+			}
+		}
+		if h.demo != nil {
+			if b, ok := h.demo.lookup(r); ok {
 				return b, nil
 			}
 		}
@@ -222,6 +236,12 @@ func Open(ctx context.Context, path string, database config.Secret, kc config.Ku
 				return e
 			}
 			u, e := conn.Client.Resource(schema.GroupVersionResource{Version: "v1", Resource: "pods"}).Namespace(namespace).Get(ctx, "ar-"+string(r.Scope.SandboxID), metav1.GetOptions{})
+			if h.demo != nil && h.demo.isAcquiring(r) && apierrors.IsNotFound(e) && binding.ProviderReference == "" {
+				// There is no guest yet. The checked default-deny policy limits
+				// initial traffic. Actual admission and every command still
+				// require the independent, fresh evidence for the live Pod.
+				return nil
+			}
 			if e != nil {
 				return ErrHost
 			}
@@ -331,6 +351,14 @@ func Open(ctx context.Context, path string, database config.Secret, kc config.Ku
 	if err != nil {
 		return nil, err
 	}
+	if h.demo != nil {
+		h.demo.bindings, h.demo.provider, h.demo.policy = bindings, provider, policy
+		h.demo.cleanup = compute
+		h.demo.bootstrap, err = agentdbootstrap.New(identity, delivery)
+		if err != nil {
+			return nil, err
+		}
+	}
 	h.worker, err = agentdbootstrap.NewWorker(delivery, c.Tenants, 5*time.Second, 5*time.Second, 32, logger)
 	if err != nil {
 		return nil, err
@@ -349,14 +377,30 @@ func Open(ctx context.Context, path string, database config.Secret, kc config.Ku
 				return slices.Clone(b.Commands), nil
 			}
 		}
+		if h.demo != nil {
+			return h.demo.plan(id)
+		}
 		return nil, ErrHost
-	}, Observe: func(_ context.Context, f *agentdv1.Envelope) error {
+	}, Observe: func(ctx context.Context, f *agentdv1.Envelope) error {
 		if control.IsShutdownObservation(f) {
 			logger.Info("agentd final stop observation", "sandbox_id", f.Binding.SandboxBindingId, "connection_epoch", f.ConnectionEpoch, "managed_process_stopped", string(f.GetObservation().Payload) == control.ShutdownStopped)
 		}
+		if h.demo != nil && f.GetObservation().GetPayloadSchema() == control.TurnEventSchema {
+			return h.demo.observe(ctx, f)
+		}
+		if h.demo != nil && f.GetObservation().GetPayloadSchema() == control.DemoExportSchema {
+			return h.demo.observeExport(ctx, f)
+		}
+		if h.demo != nil && f.GetObservation().GetPayloadSchema() == control.ThreadCapability {
+			return h.demo.observeThread(f)
+		}
 		return nil
 	}}
-	h.server, err = grpctransport.NewServer(grpctransport.ServerConfig{Certificate: serverCert, ServerName: c.ServerName, TrustDomain: c.TrustDomain, ClientRoots: roots, Authorizer: admission, Handle: handler.Serve, MaxConnections: 8})
+	var authorizer transport.Authorizer = admission
+	if h.demo != nil {
+		authorizer = waitForEvidence{h.demo, admission}
+	}
+	h.server, err = grpctransport.NewServer(grpctransport.ServerConfig{Certificate: serverCert, ServerName: c.ServerName, TrustDomain: c.TrustDomain, ClientRoots: roots, Authorizer: authorizer, Handle: handler.Serve, MaxConnections: 8})
 	if err != nil {
 		return nil, err
 	}

@@ -26,6 +26,8 @@ type Command struct {
 	OperationID, ConfigurationDigest, HarnessHandle string
 	Kind                                            agentdv1.Command_Kind
 	Payload                                         []byte // Canonical, bounded execution input; never logged.
+	ModelKey                                        []byte `json:"-"` // START only, authenticated transport; never journaled.
+	WaitForTurn                                     bool   // STOP only, after the approved terminal observation.
 	Deadline                                        time.Time
 }
 
@@ -54,15 +56,17 @@ func (h Handler) Serve(ctx context.Context, s *grpctransport.Session) error {
 	owned := make([]Command, len(plan))
 	copy(owned, plan)
 	for i := range owned {
-		if len(owned[i].Payload) > control.MaxTurnPayloadBytes {
+		if len(owned[i].Payload) > control.MaxTurnPayloadBytes || (len(owned[i].ModelKey) != 0 && (owned[i].Kind != agentdv1.Command_START || len(owned[i].Payload) != 0 || !control.ValidModelKey(owned[i].ModelKey))) {
 			return ErrSession
 		}
 		owned[i].Payload = bytes.Clone(owned[i].Payload)
+		owned[i].ModelKey = bytes.Clone(owned[i].ModelKey)
 	}
 	plan = owned
 	defer func() {
 		for i := range plan {
 			clear(plan[i].Payload)
+			clear(plan[i].ModelKey)
 		}
 	}()
 	w := s.Welcome()
@@ -108,6 +112,7 @@ func (h Handler) Serve(ctx context.Context, s *grpctransport.Session) error {
 	defer ticker.Stop()
 	index := 0
 	pending := ""
+	turnFinished := false
 	for {
 		select {
 		case <-ctx.Done():
@@ -119,11 +124,19 @@ func (h Handler) Serve(ctx context.Context, s *grpctransport.Session) error {
 				continue
 			}
 			c := plan[index]
+			if c.WaitForTurn && !turnFinished {
+				continue
+			}
 			digest := control.Digest(c.Kind, c.ConfigurationDigest, c.HarnessHandle)
 			schema := control.Capability
+			payload := c.Payload
 			if c.Kind == agentdv1.Command_EXECUTE {
 				digest = control.TurnDigest(c.ConfigurationDigest, c.HarnessHandle, c.Payload)
 				schema = control.TurnCapability
+			}
+			if len(c.ModelKey) != 0 {
+				digest = control.ModelStartDigest(c.ConfigurationDigest, c.HarnessHandle, c.ModelKey)
+				schema, payload = control.ModelCapability, c.ModelKey
 			}
 			outcome, readErr := h.Outcomes.CommandOutcome(ctx, s.Peer().Identity.TenantID, s.Peer().Identity.SandboxID, primitives.ID(c.OperationID), digest)
 			if readErr == nil {
@@ -139,7 +152,7 @@ func (h Handler) Serve(ctx context.Context, s *grpctransport.Session) error {
 			// An absent outcome is never itself permission. Send's
 			// concrete frame policy must atomically claim the new operation; any
 			// existing, conflicting or ambiguous claim rejects before delivery.
-			f := &agentdv1.Envelope{OperationId: c.OperationID, HarnessHandle: c.HarnessHandle, RequestDigest: digest, DeadlineUnixMs: c.Deadline.UnixMilli(), Body: &agentdv1.Envelope_Command{Command: &agentdv1.Command{Kind: c.Kind, ConfigurationDigest: c.ConfigurationDigest, PayloadSchema: schema, Payload: c.Payload}}}
+			f := &agentdv1.Envelope{OperationId: c.OperationID, HarnessHandle: c.HarnessHandle, RequestDigest: digest, DeadlineUnixMs: c.Deadline.UnixMilli(), Body: &agentdv1.Envelope_Command{Command: &agentdv1.Command{Kind: c.Kind, ConfigurationDigest: c.ConfigurationDigest, PayloadSchema: schema, Payload: payload}}}
 			f.SentUnixMs = time.Now().UnixMilli()
 			if control.Command(f, c.ConfigurationDigest) != nil || send(f) != nil {
 				return ErrSession
@@ -187,6 +200,13 @@ func (h Handler) Serve(ctx context.Context, s *grpctransport.Session) error {
 			if f.GetHeartbeat() != nil || f.GetObservation() != nil {
 				if h.Observe(ctx, f) != nil {
 					return ErrSession
+				}
+				if f.GetObservation().GetPayloadSchema() == control.TurnEventSchema {
+					event, e := control.DecodeTurnEvent(f)
+					if e != nil {
+						return ErrSession
+					}
+					turnFinished = event.Terminal()
 				}
 				if send(&agentdv1.Envelope{Body: &agentdv1.Envelope_Acknowledgement{Acknowledgement: &agentdv1.Acknowledgement{MessageId: f.MessageId, AcceptedSequence: f.Sequence}}}) != nil {
 					return ErrSession

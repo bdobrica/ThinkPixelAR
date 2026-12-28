@@ -1,0 +1,491 @@
+package agentdhost
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	agentdv1 "github.com/bdobrica/ThinkPixelAR/api/agentd/v1"
+	"github.com/bdobrica/ThinkPixelAR/internal/adapters/harness/codex"
+	kube "github.com/bdobrica/ThinkPixelAR/internal/adapters/kubernetes"
+	"github.com/bdobrica/ThinkPixelAR/internal/adapters/llmgw"
+	"github.com/bdobrica/ThinkPixelAR/internal/adapters/postgres"
+	"github.com/bdobrica/ThinkPixelAR/internal/adapters/sandbox/agentsandbox"
+	"github.com/bdobrica/ThinkPixelAR/internal/adapters/sandboxtransport/control"
+	"github.com/bdobrica/ThinkPixelAR/internal/adapters/sandboxtransport/protocol"
+	kubeworkspace "github.com/bdobrica/ThinkPixelAR/internal/adapters/workspace/kubernetes"
+	"github.com/bdobrica/ThinkPixelAR/internal/app/agentd"
+	"github.com/bdobrica/ThinkPixelAR/internal/app/agentdadmission"
+	"github.com/bdobrica/ThinkPixelAR/internal/app/agentdbootstrap"
+	"github.com/bdobrica/ThinkPixelAR/internal/app/agentdserver"
+	"github.com/bdobrica/ThinkPixelAR/internal/app/reconciliation"
+	"github.com/bdobrica/ThinkPixelAR/internal/domain/runtimeevent"
+	"github.com/bdobrica/ThinkPixelAR/internal/domain/runtimeprofile"
+	"github.com/bdobrica/ThinkPixelAR/internal/ports/harness"
+	"github.com/bdobrica/ThinkPixelAR/internal/ports/sandbox"
+	transport "github.com/bdobrica/ThinkPixelAR/internal/ports/sandboxtransport"
+	"github.com/bdobrica/ThinkPixelAR/internal/ports/workspace"
+	"github.com/bdobrica/ThinkPixelAR/internal/primitives"
+	networking "k8s.io/api/networking/v1"
+)
+
+// DemoConfig enables the single local Codex lane. All destinations and image,
+// runtime, network and CA qualification come from protected operator input.
+type DemoConfig struct {
+	Endpoint, ServerCA, AgentdBuildDigest                              string
+	ModelEndpoint, ModelCAFile, GatewayAdminURL, GatewayAdminTokenFile string
+	Template                                                           agentsandbox.CodingTemplateConfig
+	NetworkPolicy                                                      *networking.NetworkPolicy
+}
+
+type demoLane struct {
+	config     DemoConfig
+	host       Config
+	connection kube.Connection
+	serverCA   []byte
+	modelCA    string
+	keys       *llmgw.Keys
+	bootstrap  *agentdbootstrap.Service
+	bindings   *postgres.SandboxBindings
+	provider   *agentsandbox.KubernetesAgentSandboxProvider
+	policy     *postgres.AgentdPolicy
+	cleanup    *reconciliation.Compute
+
+	mu     sync.Mutex
+	active map[primitives.ID]*liveTurn
+}
+
+type liveTurn struct {
+	binding        Binding
+	record         func(context.Context, runtimeevent.Type, []byte) error
+	sequence       uint64
+	tail           map[primitives.ID]string
+	terminal       chan TurnResult
+	started, ended bool
+	usage          json.RawMessage
+	export         *control.DemoExport
+	artifactDigest string
+	threadID       string
+}
+
+type TurnResult struct {
+	Completed, Stopped bool
+	Reason             string
+	Usage              *json.RawMessage
+	Export             *control.DemoExport
+}
+
+func (l *demoLane) observeThread(f *agentdv1.Envelope) error {
+	value, err := control.ThreadObservation(f)
+	if err != nil {
+		return err
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	t := l.active[primitives.ID(f.Binding.SandboxBindingId)]
+	if t == nil {
+		return nil // The static listener can still host an operator binding.
+	}
+	if t.binding.TenantID != primitives.ID(f.Binding.TenantId) || t.threadID != "" && t.threadID != value.ThreadID {
+		return ErrHost
+	}
+	t.threadID = value.ThreadID
+	return nil
+}
+
+func (l *demoLane) observeExport(ctx context.Context, f *agentdv1.Envelope) error {
+	export, err := control.DecodeDemoExport(f)
+	if err != nil {
+		return err
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	t := l.active[primitives.ID(f.Binding.SandboxBindingId)]
+	if t == nil || t.binding.TenantID != primitives.ID(f.Binding.TenantId) || !t.ended || t.export != nil ||
+		t.artifactDigest != sandbox.Digest(export.Workspace) || t.threadID != export.Codex.ThreadID {
+		return ErrHost
+	}
+	modelKey := t.binding.Commands[0].ModelKey
+	if bytes.Contains(export.Codex.Rollout, modelKey) || bytes.Contains(export.Workspace, modelKey) {
+		return ErrHost
+	}
+	t.export = &export
+	return nil
+}
+
+func newDemoLane(c Config, conn kube.Connection) (*demoLane, error) {
+	d := *c.Demo
+	if d.NetworkPolicy == nil || d.NetworkPolicy.Namespace != conn.Namespace || d.Template.CapabilityDigest != c.CapabilityDigest ||
+		d.Template.ScratchStorageClass != "ar-bounded-scratch-v1" || d.Template.TempBytes != 32<<20 ||
+		d.Template.NodeSelector["kubernetes.io/hostname"] != c.Homelab.Node || d.Template.UserID != 65532 || d.Template.GroupID != 65532 || d.Template.DNSServer == "" {
+		return nil, ErrHost
+	}
+	ca, err := read(d.ServerCA, 32768, false)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := read(d.GatewayAdminTokenFile, 4096, true)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(raw)
+	keys, err := llmgw.NewKeys(d.GatewayAdminURL, "gpt-6-luna", string(bytes.TrimSpace(raw)))
+	if err != nil {
+		return nil, err
+	}
+	var modelCA []byte
+	if d.ModelCAFile != "" {
+		modelCA, err = read(d.ModelCAFile, 8192, false)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return &demoLane{config: d, host: c, connection: conn, serverCA: ca, modelCA: string(modelCA), keys: keys, active: map[primitives.ID]*liveTurn{}}, nil
+}
+
+func (h *Host) DemoEnabled() bool { return h != nil && h.demo != nil }
+
+func (l *demoLane) lookup(r sandbox.AcquireRequest) (Binding, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	turn := l.active[r.Scope.SandboxID]
+	if turn == nil || turn.binding.TenantID != r.Scope.TenantID || turn.binding.RequestDigest != r.Operation.Digest {
+		return Binding{}, false
+	}
+	return turn.binding, true
+}
+
+type waitForEvidence struct {
+	lane *demoLane
+	next *agentdadmission.Service
+}
+
+func (w waitForEvidence) Admit(ctx context.Context, p transport.Peer, proof []byte) (transport.Lease, error) {
+	if len(proof) == 32 {
+		id := p.Identity
+		w.lane.mu.Lock()
+		t := w.lane.active[id.SandboxID]
+		isDemo := t != nil && t.binding.TenantID == id.TenantID
+		w.lane.mu.Unlock()
+		if isDemo {
+			return w.next.AdmitWaitingForEvidence(ctx, p, proof)
+		}
+	}
+	return w.next.Admit(ctx, p, proof)
+}
+
+func (l *demoLane) isAcquiring(r sandbox.AcquireRequest) bool {
+	_, ok := l.lookup(r)
+	return ok
+}
+
+func (l *demoLane) plan(id transport.Identity) ([]agentdserver.Command, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	turn := l.active[id.SandboxID]
+	if turn == nil || turn.binding.TenantID != id.TenantID {
+		return nil, ErrHost
+	}
+	plan := slices.Clone(turn.binding.Commands)
+	for i := range plan {
+		plan[i].Payload = bytes.Clone(plan[i].Payload)
+		plan[i].ModelKey = bytes.Clone(plan[i].ModelKey)
+	}
+	return plan, nil
+}
+
+func (l *demoLane) observe(ctx context.Context, f *agentdv1.Envelope) error {
+	event, err := control.DecodeTurnEvent(f)
+	if err != nil {
+		return err
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	b := f.Binding
+	t := l.active[primitives.ID(b.SandboxBindingId)]
+	if t == nil || t.binding.TenantID != primitives.ID(b.TenantId) || t.ended || event.Sequence != t.sequence+1 {
+		return ErrHost
+	}
+	if !t.started && event.Type != harness.ExecutionStarted {
+		return ErrHost
+	}
+	switch event.Type {
+	case harness.ExecutionStarted:
+		if t.started {
+			return ErrHost
+		}
+		if err = t.record(ctx, "execution.started", event.Payload); err != nil {
+			return err
+		}
+		t.started = true
+	case harness.MessageDelta:
+		var delta harness.MessageDeltaPayload
+		_ = json.Unmarshal(event.Payload, &delta)
+		key := t.binding.Commands[0].ModelKey
+		joined := t.tail[delta.MessageID] + delta.Text
+		if bytes.Contains([]byte(joined), key) {
+			return ErrHost
+		}
+		if err = t.record(ctx, "assistant.message.delta", event.Payload); err != nil {
+			return err
+		}
+		t.tail[delta.MessageID] = joined[max(0, len(joined)-len(key)+1):]
+	case harness.MessageCompleted:
+		if err = t.record(ctx, "assistant.message.completed", event.Payload); err != nil {
+			return err
+		}
+	case harness.UsageObserved:
+		t.usage = bytes.Clone(event.Payload)
+	case harness.ExecutionCompletionObserved, harness.ExecutionFailureObserved:
+		var outcome harness.ObservationPayload
+		_ = json.Unmarshal(event.Payload, &outcome)
+		t.ended = true
+		var usage *json.RawMessage
+		if len(t.usage) != 0 {
+			usage = &t.usage
+		}
+		t.terminal <- TurnResult{Completed: outcome.ReasonCode == "completed", Reason: "CODEX_" + strings.ToUpper(outcome.ReasonCode), Usage: usage}
+	}
+	t.sequence = event.Sequence
+	return nil
+}
+
+// RunDemoTurn ties one authenticated START and EXECUTE to the reserved Attempt.
+// The return value reports completion only after STOP was acknowledged and the
+// model credential was retired. An uncertain command is never repeated.
+func (h *Host) RunDemoTurn(ctx context.Context, w postgres.DemoExecution, storageDigest string, export bool, restore *agentd.RestorePin, record func(context.Context, runtimeevent.Type, []byte) error) (result TurnResult, err error) {
+	l := h.demo
+	result.Reason = "DEMO_MATERIALIZATION_FAILED"
+	if l == nil || record == nil || !slices.Contains(l.host.Tenants, w.Scope.TenantID) ||
+		w.Grant.Profile.Network.Profile != "thinkpixel-only" ||
+		!(w.Grant.Generation == 1 && restore == nil || w.Grant.Generation == 2 && restore != nil && w.RestoreCheckpointID != "") {
+		return result, ErrHost
+	}
+	// The listener, scoped key, Codex process and Kubernetes shutdown time
+	// all observe the same finite cutoff, inside the existing local grant.
+	deadline := w.Grant.ExpiresAt
+	if limit := time.Now().Add(4 * time.Minute); deadline.After(limit) {
+		deadline = limit
+	}
+	deadline = deadline.UTC().Truncate(time.Second)
+	ctx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	template, err := agentsandbox.NewCodingTemplate(w.Grant.Runtime.RuntimeProfileSnapshot, l.config.Template,
+		func(_ runtimeprofile.Profile, _ agentsandbox.CodingTemplateConfig) error {
+			actual, err := l.provider.Capabilities(ctx)
+			if err != nil || actual.Digest != l.host.CapabilityDigest {
+				return ErrHost
+			}
+			return nil
+		})
+	if err != nil {
+		return result, err
+	}
+	_, _, pd, _, impl := template.Resolution()
+	if pd != w.Grant.ProfileDigest || impl != w.Grant.ImplementationDigest {
+		return result, ErrHost
+	}
+	volumeResolver, err := kubeworkspace.NewAttachmentResolver(l.connection.Client, l.connection.Namespace,
+		func(_ context.Context, a workspace.Attachment, _ runtimeprofile.Profile) error {
+			if a.ConfigurationDigest != storageDigest {
+				return ErrHost
+			}
+			return nil
+		})
+	if err != nil {
+		return result, err
+	}
+	names, err := volumeResolver.Resolve(ctx, w.Attachment, w.Grant.Profile)
+	if err != nil {
+		return result, err
+	}
+	var manifest struct {
+		Image      struct{ Reference string }
+		Entrypoint struct{ Command []string }
+	}
+	if json.Unmarshal(w.Grant.Runtime.RuntimeSpec, &manifest) != nil ||
+		!slices.Equal(manifest.Entrypoint.Command, []string{"/usr/local/bin/thinkpixel-agentd"}) {
+		return result, ErrHost
+	}
+	ids := make([]primitives.ID, 6)
+	for i := range ids {
+		ids[i], err = primitives.NewID(time.Now())
+		if err != nil {
+			return result, err
+		}
+	}
+	scope := w.Scope
+	r := sandbox.AcquireRequest{Scope: scope, Operation: sandbox.Operation{ID: string(ids[0])}, Deadline: deadline,
+		Profile: w.Grant.Profile, ProfileDigest: pd, ImplementationDigest: impl,
+		Runtime:            sandbox.Runtime{Image: manifest.Image.Reference, Entrypoint: manifest.Entrypoint.Command, Architecture: "arm64"},
+		Workspace:          sandbox.Attachment{Reference: w.Attachment.Reference, MountPath: "/workspace"},
+		BootstrapReference: "execution/" + string(scope.ExecutionID)}
+	r.Operation.Digest, err = sandbox.RequestDigest(r)
+	if err != nil {
+		return result, err
+	}
+	if _, err = l.bindings.Reserve(ctx, r); err != nil {
+		return result, err
+	}
+	challenge := make([]byte, 32)
+	if _, err = rand.Read(challenge); err != nil {
+		return result, err
+	}
+	caps := []string{control.Capability, "rotation.v1", control.ThreadCapability, control.TurnCapability, control.ModelCapability}
+	c := agentd.Config{Version: 1, ControlDeadlineUnixMS: deadline.UnixMilli(), Endpoint: l.config.Endpoint, ServerName: l.host.ServerName, ModelEndpoint: l.config.ModelEndpoint, ModelCA: l.modelCA, DemoExport: export, Restore: restore,
+		BuildDigest: l.config.AgentdBuildDigest, AdapterKind: codex.Kind, AdapterDigest: "sha256:" + codex.LinuxARM64SHA256,
+		Binding: &agentdv1.Binding{TenantId: string(scope.TenantID), SessionId: string(scope.SessionID), ExecutionId: string(scope.ExecutionID),
+			AttemptId: string(scope.AttemptID), SandboxBindingId: string(scope.SandboxID), SessionGeneration: scope.Generation},
+		Protocol: &agentdv1.VersionRange{Major: protocol.Major, MaximumMinor: protocol.Minor}, Limits: protocol.HardLimits(),
+		Harness:      agentd.HarnessConfig{Argv: codex.Command(), WorkingDirectory: "/workspace", StartTimeoutMS: 10000, StopGraceMS: 1000, KillWaitMS: 1000},
+		Capabilities: caps, RequiredCapabilities: caps}
+	if c.Validate() != nil {
+		return result, ErrHost
+	}
+	input := control.TurnInput{InputID: ids[1], Classification: runtimeevent.Confidential, Text: w.Input}
+	if input.Validate() != nil {
+		return result, ErrHost
+	}
+	payload, _ := json.Marshal(input)
+	defer clear(payload)
+	cfgDigest, handle := agentd.ConfigurationDigest(c), string(ids[2])
+	key, err := l.keys.Mint(ctx, scope.TenantID, scope.ExecutionID, deadline)
+	if key.ID != "" {
+		defer func() {
+			clear(key.Secret)
+			revoke, stop := context.WithTimeout(context.Background(), 18*time.Second)
+			defer stop()
+			for range 3 {
+				if l.keys.Revoke(revoke, key.ID) == nil {
+					return
+				}
+			}
+			result.Completed = false
+			result.Reason = "MODEL_KEY_REVOCATION_UNCONFIRMED"
+			err = llmgw.ErrKeys
+		}()
+	}
+	if err != nil {
+		result.Reason = "MODEL_KEY_MINT_FAILED"
+		return result, err
+	}
+	start, execute, stop := ids[3], ids[4], ids[5]
+	snapshot := postgres.AgentdMaterialization{Config: c, Challenge: challenge, GrantDigest: w.GrantDigest,
+		AuthorityReference: string(w.Grant.ID), Revision: l.host.Revision, RequestDigest: r.Operation.Digest, HarnessHandle: handle,
+		HarnessNegotiationDigest: cfgDigest, ExecuteOperationID: string(execute), ExecuteDigest: control.TurnDigest(cfgDigest, handle, payload),
+		ModelStartOperationID: string(start), ModelStartDigest: control.ModelStartDigest(cfgDigest, handle, key.Secret),
+		Deadline: deadline, BootstrapDeadline: deadline}
+	if export {
+		snapshot.DemoStopOperationID = string(stop)
+	}
+	if err = l.policy.Register(ctx, snapshot); err != nil {
+		return result, err
+	}
+	plan := []agentdserver.Command{
+		{Kind: agentdv1.Command_START, OperationID: string(start), ConfigurationDigest: cfgDigest, HarnessHandle: handle, Deadline: deadline, ModelKey: key.Secret},
+		{Kind: agentdv1.Command_EXECUTE, OperationID: string(execute), ConfigurationDigest: cfgDigest, HarnessHandle: handle, Deadline: deadline, Payload: payload},
+		{Kind: agentdv1.Command_STOP, OperationID: string(stop), ConfigurationDigest: cfgDigest, HarnessHandle: handle, Deadline: deadline, WaitForTurn: true},
+	}
+	t := &liveTurn{record: record, tail: map[primitives.ID]string{}, terminal: make(chan TurnResult, 1), artifactDigest: w.ArtifactDigest}
+	defer func() {
+		l.mu.Lock()
+		delete(l.active, scope.SandboxID)
+		l.mu.Unlock()
+	}()
+	configRaw, _ := json.Marshal(c)
+	if err = l.bootstrap.Materialize(ctx, transport.Identity{TenantID: scope.TenantID, SandboxID: scope.SandboxID, AttemptID: scope.AttemptID},
+		configRaw, l.serverCA, challenge, func(ctx context.Context, secret string) error {
+			rendered, e := template.Render(r, agentsandbox.CodingVolumes{AttachmentReference: w.Attachment.Reference, BootstrapReference: r.BootstrapReference,
+				WorkspaceClaim: names.WorkspaceClaim, StateClaim: names.StateClaim, BootstrapSecret: secret})
+			if e != nil {
+				return e
+			}
+			t.binding = Binding{TenantID: scope.TenantID, SandboxID: scope.SandboxID, RequestDigest: r.Operation.Digest,
+				Blueprint: rendered.Spec.SandboxBlueprint, NetworkPolicy: l.config.NetworkPolicy, Commands: plan}
+			l.mu.Lock()
+			l.active[scope.SandboxID] = t
+			l.mu.Unlock()
+			acquired, e := l.provider.Acquire(ctx, r)
+			if e != nil {
+				return e
+			}
+			return l.publishEvidenceRequest(r, acquired.ProviderReference)
+		}); err != nil {
+		return result, err
+	}
+	stopDigest := control.Digest(agentdv1.Command_STOP, cfgDigest, handle)
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	result.Reason = "DEMO_DISPATCH_UNCONFIRMED"
+	for {
+		select {
+		case <-ctx.Done():
+			return result, ctx.Err()
+		case terminal := <-t.terminal:
+			result = terminal
+		case <-ticker.C:
+			if result.Reason == "DEMO_DISPATCH_UNCONFIRMED" {
+				continue
+			}
+			outcome, e := l.policy.CommandOutcome(ctx, scope.TenantID, scope.SandboxID, stop, stopDigest)
+			if e != nil && !errors.Is(e, transport.ErrCommandNotFound) {
+				return result, e
+			}
+			if outcome == transport.DispatchAcknowledged {
+				result.Stopped = true
+				l.mu.Lock()
+				result.Export = t.export
+				l.mu.Unlock()
+				if export && result.Export == nil {
+					result.Completed = false
+					result.Reason = "DEMO_EXPORT_UNCONFIRMED"
+					return result, ErrHost
+				}
+				return result, nil
+			}
+		}
+	}
+}
+
+// The external host collector reads only this credential-free binding. It
+// independently observes the exact Pod before issuing a short-lived receipt.
+func (l *demoLane) publishEvidenceRequest(r sandbox.AcquireRequest, ref string) error {
+	path := l.host.EvidenceDirectory
+	raw, err := json.Marshal(sandbox.Binding{Request: r, ProviderReference: ref})
+	if err != nil || ref == "" {
+		return ErrHost
+	}
+	f, err := os.CreateTemp(path, ".request-")
+	if err != nil {
+		return ErrHost
+	}
+	defer os.Remove(f.Name())
+	_, err = f.Write(raw)
+	if e := f.Close(); err == nil {
+		err = e
+	}
+	if err != nil || os.Rename(f.Name(), filepath.Join(path, string(r.Scope.SandboxID)+".request.json")) != nil {
+		return ErrHost
+	}
+	return nil
+}
+
+func (h *Host) ReconcileDemoRelease(ctx context.Context, tenant, id primitives.ID) error {
+	if !h.DemoEnabled() {
+		return ErrHost
+	}
+	outcome, err := h.demo.cleanup.Reconcile(ctx, tenant, id)
+	if err != nil || !outcome.Converged {
+		return fmt.Errorf("%w: release pending", ErrHost)
+	}
+	return nil
+}
