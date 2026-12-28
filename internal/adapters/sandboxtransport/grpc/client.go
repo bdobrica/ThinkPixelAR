@@ -4,16 +4,21 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
+	"io"
 	"net"
 	"sync"
 	"time"
 
 	agentdv1 "github.com/bdobrica/ThinkPixelAR/api/agentd/v1"
 	"github.com/bdobrica/ThinkPixelAR/internal/adapters/sandboxtransport/protocol"
+	transport "github.com/bdobrica/ThinkPixelAR/internal/ports/sandboxtransport"
 	"golang.org/x/time/rate"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/keepalive"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -32,6 +37,11 @@ type ClientConfig struct {
 func Connect(ctx context.Context, c ClientConfig) (*Session, error) {
 	return connect(ctx, c, nil)
 }
+
+// ErrBeforeHello reports a failed stream setup before any bootstrap proof was sent.
+var ErrBeforeHello = errors.New("agentd stream unavailable before Hello")
+
+const admissionTimeout = 12 * time.Second
 
 // dial is an internal test seam; production always uses the exact DNS endpoint.
 func connect(ctx context.Context, c ClientConfig, dial func(context.Context, string) (net.Conn, error)) (*Session, error) {
@@ -86,18 +96,29 @@ func connect(ctx context.Context, c ClientConfig, dial func(context.Context, str
 	hctx, hcancel := context.WithTimeout(streamCtx, 5*time.Second)
 	defer hcancel()
 	stream, err := bounded(hctx, 5*time.Second, func() (grpc.BidiStreamingClient[agentdv1.Envelope, agentdv1.Envelope], error) {
-		return agentdv1.NewAgentTransportClient(cc).Connect(streamCtx)
+		return agentdv1.NewAgentTransportClient(cc).Connect(streamCtx, grpc.WaitForReady(len(c.Hello.BootstrapProof) == 32))
 	})
 	if err != nil {
+		if len(c.Hello.BootstrapProof) == 32 {
+			return nil, ErrBeforeHello
+		}
 		return nil, ErrTransport
 	}
 	hello := proto.Clone(c.Hello).(*agentdv1.Hello)
 	if _, err = bounded(hctx, 5*time.Second, func() (struct{}, error) {
 		return struct{}{}, stream.Send(&agentdv1.Envelope{Body: &agentdv1.Envelope_Hello{Hello: hello}})
-	}); err != nil {
+	}); err != nil && !(len(c.Hello.BootstrapProof) == 32 && errors.Is(err, io.EOF)) {
 		return nil, ErrTransport
 	}
-	first, err := bounded(hctx, 5*time.Second, stream.Recv)
+	// Admission rechecks live infrastructure on both sides of proof consumption.
+	// The bounded welcome wait is independent of the initial dialing budget.
+	welcomeCtx, welcomeCancel := context.WithTimeout(streamCtx, admissionTimeout)
+	defer welcomeCancel()
+	first, err := bounded(welcomeCtx, admissionTimeout, stream.Recv)
+	if len(c.Hello.BootstrapProof) == 32 && err != nil && status.Code(err) == codes.FailedPrecondition &&
+		status.Convert(err).Message() == transport.ErrEvidencePending.Error() {
+		return nil, transport.ErrEvidencePending
+	}
 	if err != nil || first == nil || !protocol.KnownFields(first) || first.GetWelcome() == nil || !proto.Equal(first, &agentdv1.Envelope{Body: &agentdv1.Envelope_Welcome{Welcome: first.GetWelcome()}}) || protocol.VerifyWelcome(c.Hello, c.Expected, first.GetWelcome()) != nil {
 		return nil, ErrTransport
 	}

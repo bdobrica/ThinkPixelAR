@@ -37,7 +37,7 @@ func New(compute sandbox.ComputeStore, provider sandbox.ComputeProvider, registr
 	return &Service{compute, provider, registry, policy, frames}, nil
 }
 
-func (s *Service) current(ctx context.Context, id transport.Identity, purpose transport.Purpose) (sandbox.ComputeIntent, transport.Authorization, error) {
+func (s *Service) current(ctx context.Context, id transport.Identity, purpose transport.Purpose, waitForEvidence bool) (sandbox.ComputeIntent, transport.Authorization, error) {
 	fail := func() (sandbox.ComputeIntent, transport.Authorization, error) {
 		return sandbox.ComputeIntent{}, transport.Authorization{}, ErrAdmission
 	}
@@ -65,6 +65,9 @@ func (s *Service) current(ctx context.Context, id transport.Identity, purpose tr
 	}
 	if purpose != transport.IssueBootstrap {
 		status, err := s.provider.Get(ctx, id.TenantID, id.SandboxID)
+		if waitForEvidence && (err != nil || !status.Effective.Verified) && status.State != sandbox.Failed && ctx.Err() == nil {
+			return sandbox.ComputeIntent{}, transport.Authorization{}, transport.ErrEvidencePending
+		}
 		if err != nil || i.Binding.ProviderReference == "" || status.Handle.SandboxID != id.SandboxID || status.Handle.ProviderReference != i.Binding.ProviderReference || (status.State != sandbox.Ready && status.State != sandbox.Active) || !status.Effective.Verified || status.Effective.Image != r.Runtime.Image || status.Effective.Architecture != r.Runtime.Architecture || status.Effective.IsolationClass != r.Profile.IsolationClass || status.Effective.NetworkClass != r.Profile.Network.Profile || status.Effective.AttachmentReference != r.Workspace.Reference || ctx.Err() != nil {
 			return fail()
 		}
@@ -97,7 +100,7 @@ func (s *Service) AuthorizeCredential(ctx context.Context, r transport.Credentia
 	if (purpose == transport.IssueBootstrap || purpose == transport.RecoverBootstrap) && (r.ConnectionID != "" || r.Peer != (transport.Peer{})) {
 		return transport.CredentialGrant{}, ErrAdmission
 	}
-	i, a, err := s.current(ctx, r.Identity, purpose)
+	i, a, err := s.current(ctx, r.Identity, purpose, false)
 	if err != nil {
 		return transport.CredentialGrant{}, ErrAdmission
 	}
@@ -122,13 +125,23 @@ func (s *Service) CommitCredential(ctx context.Context, r transport.CredentialRe
 }
 
 func (s *Service) Admit(ctx context.Context, p transport.Peer, proof []byte) (transport.Lease, error) {
+	return s.admit(ctx, p, proof, false)
+}
+
+// AdmitWaitingForEvidence is used by the local demo while initial evidence is
+// being gathered. Only the pre-consumption infrastructure check can ask to wait.
+func (s *Service) AdmitWaitingForEvidence(ctx context.Context, p transport.Peer, proof []byte) (transport.Lease, error) {
+	return s.admit(ctx, p, proof, len(proof) == 32)
+}
+
+func (s *Service) admit(ctx context.Context, p transport.Peer, proof []byte, waitForEvidence bool) (transport.Lease, error) {
 	fail := transport.Lease{}
 	if (len(proof) != 0 && len(proof) != 32) || !p.ExpiresAt.After(time.Now()) {
 		return fail, ErrAdmission
 	}
-	_, a, err := s.current(ctx, p.Identity, transport.AcceptStream)
+	_, a, err := s.current(ctx, p.Identity, transport.AcceptStream, waitForEvidence)
 	if err != nil {
-		return fail, ErrAdmission
+		return fail, err
 	}
 	deadline := a.Deadline
 	if p.ExpiresAt.Before(deadline) {
@@ -153,7 +166,7 @@ func (s *Service) Admit(ctx context.Context, p transport.Peer, proof []byte) (tr
 	}
 	// Recheck after consumption; failure never makes a consumed proof reusable.
 	_, idErr := primitives.ParseID(string(c.ID))
-	_, after, err := s.current(ctx, p.Identity, transport.AcceptStream)
+	_, after, err := s.current(ctx, p.Identity, transport.AcceptStream, false)
 	if err != nil || idErr != nil || c.Epoch == 0 || !c.Deadline.After(time.Now()) || c.Deadline.After(deadline) || after.Deadline.Before(c.Deadline) || !sameExpected(a.Expected, after.Expected) || s.registry.CheckConnection(ctx, p, c) != nil {
 		close()
 		return fail, ErrAdmission
@@ -162,7 +175,7 @@ func (s *Service) Admit(ctx context.Context, p transport.Peer, proof []byte) (tr
 		if f == nil || !proto.Equal(f.Binding, a.Expected.Binding) || f.ConnectionId != string(c.ID) || f.ConnectionEpoch != c.Epoch || !protocol.KnownFields(f) {
 			return ErrAdmission
 		}
-		i, current, err := s.current(ctx, p.Identity, transport.DeliverFrame)
+		i, current, err := s.current(ctx, p.Identity, transport.DeliverFrame, false)
 		if err != nil || !sameExpected(a.Expected, current.Expected) || !current.Deadline.After(time.Now()) || f.DeadlineUnixMs > current.Deadline.UnixMilli() || s.registry.CheckConnection(ctx, p, c) != nil {
 			return ErrAdmission
 		}

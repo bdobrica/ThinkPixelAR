@@ -2,11 +2,17 @@ package sandboxtransport
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	agentdv1 "github.com/bdobrica/ThinkPixelAR/api/agentd/v1"
 	"github.com/bdobrica/ThinkPixelAR/internal/primitives"
 )
+
+// ErrEvidencePending may only be returned before performing any admission
+// mutation, including consuming a bootstrap proof. It permits a bounded retry
+// against the same authenticated server while infrastructure is measured.
+var ErrEvidencePending = errors.New("trusted infrastructure evidence pending")
 
 // Identity is derived only from the verified client certificate URI SAN.
 type Identity struct{ TenantID, SandboxID, AttemptID primitives.ID }

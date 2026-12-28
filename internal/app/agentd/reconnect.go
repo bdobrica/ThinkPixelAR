@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/x509"
+	"errors"
 	"math/rand/v2"
 	"slices"
 	"sync/atomic"
@@ -11,6 +12,7 @@ import (
 
 	agentdv1 "github.com/bdobrica/ThinkPixelAR/api/agentd/v1"
 	grpctransport "github.com/bdobrica/ThinkPixelAR/internal/adapters/sandboxtransport/grpc"
+	transport "github.com/bdobrica/ThinkPixelAR/internal/ports/sandboxtransport"
 )
 
 // ConnectionHooks are trusted composition. Serve owns frame sequencing and must
@@ -28,8 +30,8 @@ type ConnectionHooks struct {
 // RunConnections requires a finite authority/freshness deadline. It keeps keys
 // only in memory, bounds each reconnect burst to eight attempts and uses jittered
 // exponential backoff capped at five seconds. There is no offline command queue.
-// A failed initial handshake is ambiguous: discard its proof and attempt only
-// credential reconnect, never replay bootstrap consumption.
+// After sending Hello, ambiguous handshake failures discard the proof. A
+// confirmed pre-Hello failure or explicit evidence wait leaves it unconsumed.
 func RunConnections(ctx context.Context, b *TransportBootstrap, h ConnectionHooks) error {
 	return runConnections(ctx, b, h, grpctransport.Connect)
 }
@@ -107,6 +109,19 @@ func runConnections(ctx context.Context, b *TransportBootstrap, h ConnectionHook
 		})
 		s, err := connect(wireCtx, config)
 		clear(config.Hello.BootstrapProof)
+		if len(b.proof) == 32 && (errors.Is(err, transport.ErrEvidencePending) || errors.Is(err, grpctransport.ErrBeforeHello)) {
+			// These outcomes are known to precede proof consumption.
+			stopWatch()
+			closeWire()
+			timer := time.NewTimer(2 * time.Second)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
+			continue
+		}
 		clear(b.proof)
 		b.proof = nil
 		if err == nil {

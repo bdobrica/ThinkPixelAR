@@ -137,6 +137,32 @@ func dialAt(address string) func(context.Context, string) (net.Conn, error) {
 func frame(w *agentdv1.Welcome) *agentdv1.Envelope {
 	return &agentdv1.Envelope{Major: w.Major, Minor: w.Minor, ConnectionId: w.ConnectionId, ConnectionEpoch: w.ConnectionEpoch, MessageId: id, Sequence: 1, Binding: proto.Clone(w.Binding).(*agentdv1.Binding), Body: &agentdv1.Envelope_Heartbeat{Heartbeat: &agentdv1.Heartbeat{ProcessState: agentdv1.Heartbeat_ABSENT}}}
 }
+
+func TestBootstrapCanWaitForTrustedEvidence(t *testing.T) {
+	serverCA, clientCA := newIssuer(t), newIssuer(t)
+	e := expectations()
+	address, _ := serve(t, ServerConfig{
+		Certificate: serverCA.issue(t, true, nil), ServerName: testServer, TrustDomain: testDomain,
+		ClientRoots: clientCA.roots, MaxConnections: 8,
+		Authorizer: admitFunc(func(_ context.Context, _ transport.Peer, proof []byte) (transport.Lease, error) {
+			if !bytes.Equal(proof, hello(e).BootstrapProof) {
+				t.Error("bootstrap proof was missing from authenticated Hello")
+			}
+			return transport.Lease{}, transport.ErrEvidencePending
+		}),
+		Handle: func(context.Context, *Session) error { return nil },
+	})
+	c := ClientConfig{Endpoint: "https://" + testServer, ServerName: testServer, TrustDomain: testDomain,
+		Certificate: clientCA.issue(t, false, nil), ServerRoots: serverCA.roots, Expected: e, Hello: hello(e),
+		Check: func(context.Context, *agentdv1.Envelope) error { return nil }}
+	if s, err := connect(t.Context(), c, dialAt(address)); err != transport.ErrEvidencePending {
+		if s != nil {
+			s.Close()
+		}
+		t.Fatalf("expected a retryable evidence wait, got %v", err)
+	}
+}
+
 func TestRealMTLSBidirectionalStream(t *testing.T) {
 	serverCA, clientCA := newIssuer(t), newIssuer(t)
 	e := expectations()

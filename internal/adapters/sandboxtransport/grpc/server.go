@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"net"
 	"sync"
 	"time"
@@ -110,7 +111,12 @@ func (s *Server) Connect(stream grpc.BidiStreamingServer[agentdv1.Envelope, agen
 	if hello.Binding == nil || hello.Binding.TenantId != string(identity.Identity.TenantID) || hello.Binding.SandboxBindingId != string(identity.Identity.SandboxID) || hello.Binding.AttemptId != string(identity.Identity.AttemptID) || (len(hello.BootstrapProof) != 0 && len(hello.BootstrapProof) != 32) {
 		return reject
 	}
-	lease, err := s.config.Authorizer.Admit(hctx, identity, append([]byte(nil), hello.BootstrapProof...))
+	admissionCtx, stopAdmission := context.WithTimeout(stream.Context(), admissionTimeout)
+	defer stopAdmission()
+	lease, err := s.config.Authorizer.Admit(admissionCtx, identity, append([]byte(nil), hello.BootstrapProof...))
+	if errors.Is(err, transport.ErrEvidencePending) {
+		return status.Error(codes.FailedPrecondition, transport.ErrEvidencePending.Error())
+	}
 	if err != nil {
 		return reject
 	}
@@ -156,7 +162,7 @@ func (s *Server) Connect(stream grpc.BidiStreamingServer[agentdv1.Envelope, agen
 		}
 		s.mu.Unlock()
 	}()
-	if _, err = bounded(hctx, 5*time.Second, func() (struct{}, error) {
+	if _, err = bounded(admissionCtx, 5*time.Second, func() (struct{}, error) {
 		return struct{}{}, stream.Send(&agentdv1.Envelope{Body: &agentdv1.Envelope_Welcome{Welcome: welcome}})
 	}); err != nil {
 		return reject
