@@ -208,27 +208,7 @@ func (s *eventStream) normalize(ctx context.Context, raw []byte) (harness.Harnes
 			if item.kind != "agentMessage" {
 				return none, harness.ErrStreamIntegrity
 			}
-			_, _ = item.text.Write([]byte(text))
-			if s.policy == nil {
-				item.suppressed = true
-				return none, nil
-			}
-			safe, e := s.policy.MessageText(ctx, item.id, text)
-			if e != nil || !eventText(safe) {
-				return none, harness.ErrProtocol
-			}
-			if safe == "" {
-				item.suppressed = true
-				return none, nil
-			}
-			event, e := s.emit(harness.MessageDelta, harness.MessageDeltaPayload{MessageID: item.id, Text: safe})
-			if e == nil {
-				if item.first == 0 {
-					item.first = event.Sequence
-				}
-				item.last = event.Sequence
-			}
-			return event, e
+			return s.messageDelta(ctx, item, text)
 		}
 		if item.kind != "commandExecution" {
 			return none, harness.ErrStreamIntegrity
@@ -258,7 +238,32 @@ func (s *eventStream) normalize(ctx context.Context, raw []byte) (harness.Harnes
 	}
 }
 
-func (s *eventStream) item(_ context.Context, p map[string]json.RawMessage, completed bool) (harness.HarnessEvent, error) {
+func (s *eventStream) messageDelta(ctx context.Context, item *eventItem, text string) (harness.HarnessEvent, error) {
+	var none harness.HarnessEvent
+	_, _ = item.text.Write([]byte(text))
+	if s.policy == nil {
+		item.suppressed = true
+		return none, nil
+	}
+	safe, err := s.policy.MessageText(ctx, item.id, text)
+	if err != nil || !eventText(safe) {
+		return none, harness.ErrProtocol
+	}
+	if safe == "" {
+		item.suppressed = true
+		return none, nil
+	}
+	event, err := s.emit(harness.MessageDelta, harness.MessageDeltaPayload{MessageID: item.id, Text: safe})
+	if err == nil {
+		if item.first == 0 {
+			item.first = event.Sequence
+		}
+		item.last = event.Sequence
+	}
+	return event, err
+}
+
+func (s *eventStream) item(ctx context.Context, p map[string]json.RawMessage, completed bool) (harness.HarnessEvent, error) {
 	var none harness.HarnessEvent
 	stamp := "startedAtMs"
 	allowed := "threadId turnId item startedAtMs"
@@ -339,10 +344,17 @@ func (s *eventStream) item(_ context.Context, p map[string]json.RawMessage, comp
 		item = &eventItem{id: arid, kind: kind, start: sum}
 		s.items[id] = item
 		if kind == "agentMessage" {
-			if string(v["text"]) != `""` {
-				return none, harness.ErrStreamIntegrity
-			}
 			item.text = sha256.New()
+			var text string
+			if string(v["text"]) == "null" || json.Unmarshal(v["text"], &text) != nil || !eventText(text) {
+				return none, harness.ErrProtocol
+			}
+			// A complete provider message may first appear as an already-filled
+			// item/started. Treat that prefix like a delta and still require the
+			// completed item to match all observed bytes.
+			if text != "" {
+				return s.messageDelta(ctx, item, text)
+			}
 			return none, nil
 		}
 		if kind != "webSearch" && field(v, "status") != "inProgress" {

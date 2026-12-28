@@ -298,6 +298,7 @@ func (p *ProcessControl) Serve(ctx context.Context, s *grpctransport.Session, b 
 	busy := false
 	renewalPending := false
 	renewalDue := false
+	var turn <-chan turnObservation
 	rotate := func() error {
 		if err := send(&agentdv1.Envelope{Body: &agentdv1.Envelope_Rotation{Rotation: &agentdv1.Rotation{Kind: agentdv1.Rotation_REQUEST}}}); err != nil {
 			return err
@@ -359,6 +360,14 @@ func (p *ProcessControl) Serve(ctx context.Context, s *grpctransport.Session, b 
 				if err := rotate(); err != nil {
 					return err
 				}
+			}
+		case observation, ok := <-turn:
+			if !ok {
+				turn = nil
+				continue
+			}
+			if observation.err != nil || send(observation.frame) != nil {
+				return ErrControl
 			}
 		case out := <-captures:
 			if out.err != nil {
@@ -441,6 +450,9 @@ func (p *ProcessControl) Serve(ctx context.Context, s *grpctransport.Session, b 
 			}
 			if err := send(reply); err != nil {
 				return err
+			}
+			if !done.result.failed && done.frame.GetCommand().Kind == agentdv1.Command_EXECUTE && p.processes.modelEndpoint != "" {
+				turn = p.processes.turnObservations(ctx, done.frame, b.Config().AdapterDigest)
 			}
 			if err := heartbeat(); err != nil {
 				return err
