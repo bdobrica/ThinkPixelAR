@@ -3,6 +3,7 @@ package agentsandbox
 import (
 	"encoding/json"
 	"maps"
+	"net"
 	"reflect"
 	"slices"
 
@@ -31,6 +32,7 @@ type CodingTemplateConfig struct {
 	ScratchStorageClass string                        `json:"scratch_storage_class,omitempty"`
 	TempBytes           int64                         `json:"temp_bytes"`
 	QualificationDigest string                        `json:"qualification_digest"`
+	DNSServer           string                        `json:"dns_server,omitempty"`
 }
 type ValidateQualification func(runtimeprofile.Profile, CodingTemplateConfig) error
 
@@ -57,6 +59,12 @@ func NewCodingTemplate(document []byte, config CodingTemplateConfig, qualify Val
 	}
 	if config.ScratchStorageClass != "" && !dnsName(config.ScratchStorageClass) {
 		return nil, sandbox.ErrInvalid
+	}
+	if config.DNSServer != "" {
+		ip := net.ParseIP(config.DNSServer)
+		if ip == nil || !ip.IsPrivate() {
+			return nil, sandbox.ErrInvalid
+		}
 	}
 	if qualify == nil || !dnsName(config.RuntimeClass) || config.UserID <= 0 || config.GroupID <= 0 || config.TempBytes <= 0 || !shaDigest.MatchString(config.QualificationDigest) {
 		return nil, sandbox.ErrInvalid
@@ -159,6 +167,10 @@ func (t *CodingTemplate) Render(r sandbox.AcquireRequest, volumes CodingVolumes)
 			{Name: "tmp", VolumeSource: scratch},
 			{Name: "bootstrap", VolumeSource: v1.VolumeSource{Secret: &v1.SecretVolumeSource{SecretName: volumes.BootstrapSecret, DefaultMode: &mode, Optional: &f}}},
 		},
+	}
+	if t.config.DNSServer != "" {
+		spec.DNSPolicy = v1.DNSNone
+		spec.DNSConfig = &v1.PodDNSConfig{Nameservers: []string{t.config.DNSServer}}
 	}
 	// The explicit empty policy avoids upstream's public-Internet default. Exact
 	// platform/profile exceptions are owned by the separate network enforcer.

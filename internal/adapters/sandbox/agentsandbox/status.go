@@ -2,6 +2,7 @@ package agentsandbox
 
 import (
 	"context"
+	"errors"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	"strconv"
 	"strings"
@@ -55,6 +56,28 @@ func (p *KubernetesAgentSandboxProvider) getOwned(ctx context.Context, tenant, i
 
 func (p *KubernetesAgentSandboxProvider) Get(ctx context.Context, tenant, id primitives.ID) (sandbox.Status, error) {
 	b, sb, err := p.getOwned(ctx, tenant, id)
+	if errors.Is(err, sandbox.ErrNotFound) && b.ProviderReference != "" {
+		// Foreground deletion should remove the owned Pod first. Confirm that
+		// independently before reporting exact compute absence to reconciliation.
+		name := "ar-" + string(id)
+		pod, podErr := p.client.Resource(schema.GroupVersionResource{Version: "v1", Resource: "pods"}).Namespace(p.namespace).Get(ctx, name, metav1.GetOptions{})
+		if podErr == nil {
+			parts := strings.Split(b.ProviderReference, "/")
+			if len(parts) != 3 {
+				return sandbox.Status{State: sandbox.Unknown}, sandbox.ErrIntegrity
+			}
+			for _, ref := range pod.GetOwnerReferences() {
+				if string(ref.UID) == parts[2] && ref.Name == name && ref.Kind == "Sandbox" &&
+					ref.APIVersion == core.GroupVersion.String() && ref.Controller != nil && *ref.Controller {
+					return sandbox.Status{State: sandbox.Releasing, Reason: "OWNED_POD_DELETION_PENDING"}, nil
+				}
+			}
+			return sandbox.Status{State: sandbox.Unknown}, sandbox.ErrIntegrity
+		}
+		if !apierrors.IsNotFound(podErr) {
+			return sandbox.Status{State: sandbox.Unknown}, providerError(podErr)
+		}
+	}
 	if err != nil {
 		return sandbox.Status{State: sandbox.Unknown}, err
 	}

@@ -7,6 +7,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/bdobrica/ThinkPixelAR/internal/ports/sandbox"
@@ -30,17 +31,20 @@ type HomelabPin struct {
 // directory, and never manufactured from PodSpec or agentd reports. See the
 // runbook for the observation obligations of its publisher.
 type HomelabEvidence struct {
-	Version                                                 int
-	ObservedAt, ExpiresAt                                   time.Time
-	Scope                                                   sandbox.Scope
-	RequestDigest, ProviderReference, PodUID, ContainerID   string
-	NodeUID, RuntimeClassUID, Handler                       string
-	Artifacts                                               map[string]string
-	CRISandboxID                                            string
-	QEMUPID                                                 int
-	QEMUStartTicks                                          uint64
-	KVMDescriptor                                           string
-	ImageReference, ImageManifest, Architecture             string
+	Version                                               int
+	ObservedAt, ExpiresAt                                 time.Time
+	Scope                                                 sandbox.Scope
+	RequestDigest, ProviderReference, PodUID, ContainerID string
+	NodeUID, RuntimeClassUID, Handler                     string
+	Artifacts                                             map[string]string
+	CRISandboxID                                          string
+	QEMUPID                                               int
+	QEMUStartTicks                                        uint64
+	KVMDescriptor                                         string
+	ImageReference, ImageManifest, Architecture           string
+	// Containerd can report an OCI index instead of its selected manifest. The
+	// trusted publisher resolves that index and binds both digests to this Pod.
+	ReportedImageDigest                                     string
 	CPUQuota, CPUPeriod, MemoryMax, HardNProc, ScratchBytes int64
 	WorkspaceReference                                      string
 	// LiveObjects binds policy, storage and namespace observations to exact API
@@ -197,7 +201,17 @@ func (v *HomelabVerifier) check(b sandbox.Binding, pod *v1.Pod, e HomelabEvidenc
 	if e.NodeUID != v.pin.NodeUID || e.RuntimeClassUID != v.pin.RuntimeClassUID || e.Handler != "kata-qemu-runtime-rs-ar331-bounded" || !maps.Equal(e.Artifacts, v.pin.Artifacts) || e.CRISandboxID == "" || e.QEMUPID <= 0 || e.QEMUStartTicks == 0 || e.KVMDescriptor != "anon_inode:kvm-vm" {
 		return sandbox.ErrIntegrity
 	}
-	if r.Profile.Name != "coding-homelab-arm64" || r.Runtime.Architecture != "arm64" || e.Architecture != "arm64" || e.ImageReference != r.Runtime.Image || !shaDigest.MatchString(e.ImageManifest) || pod.Status.ContainerStatuses[0].ImageID != e.ImageManifest {
+	observedImage := pod.Status.ContainerStatuses[0].ImageID
+	if _, manifest, ok := strings.Cut(observedImage, "@"); ok {
+		observedImage = manifest
+	}
+	reportedImage := e.ReportedImageDigest
+	if reportedImage == "" {
+		reportedImage = e.ImageManifest
+	} else if !strings.HasSuffix(e.ImageReference, "@"+e.ImageManifest) {
+		return sandbox.ErrIntegrity
+	}
+	if r.Profile.Name != "coding-homelab-arm64" || r.Runtime.Architecture != "arm64" || e.Architecture != "arm64" || e.ImageReference != r.Runtime.Image || !shaDigest.MatchString(e.ImageManifest) || !shaDigest.MatchString(reportedImage) || observedImage != reportedImage {
 		return sandbox.ErrIntegrity
 	}
 	if e.CPUQuota != 100000 || e.CPUPeriod != 100000 || e.MemoryMax != 536870912 || e.HardNProc != 128 || e.ScratchBytes != 33554432 || r.Profile.Resources.CPU.Limit != 1000 || r.Profile.Resources.Memory.Limit != e.MemoryMax || r.Profile.Resources.MaxProcesses != e.HardNProc || e.WorkspaceReference == "" || e.WorkspaceReference != r.Workspace.Reference {

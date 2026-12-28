@@ -84,6 +84,7 @@ def main():
             "QEMU process changed during inspection")
     print(json.dumps({"pod_uid": args.uid, "cri_sandbox_id": identity,
                       "handler": args.handler, "qemu_pid": int(process.name),
+                      "qemu_start_ticks": int(start),
                       "kvm_vm_descriptor": True, "artifact_sha256": hashes}, indent=2))
 
 

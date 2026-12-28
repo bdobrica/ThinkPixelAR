@@ -95,6 +95,12 @@ func TestGetFailsClosedWithoutEffectiveEvidenceAndDistinguishesOutage(t *testing
 	a.unavailable = false
 	a.object = nil
 	a.mu.Unlock()
+	if status, err = p.Get(ctx, r.Scope.TenantID, r.Scope.SandboxID); err != nil || status.State != sandbox.Releasing {
+		t.Fatalf("owned Pod still exists: %s %v", status.State, err)
+	}
+	a.mu.Lock()
+	a.pod = nil
+	a.mu.Unlock()
 	if _, err = p.Get(ctx, r.Scope.TenantID, r.Scope.SandboxID); !errors.Is(err, sandbox.ErrNotFound) {
 		t.Fatalf("absence: %v", err)
 	}
