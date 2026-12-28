@@ -1,27 +1,68 @@
 # ThinkPixelAR TODO
 
-This is the implementation work ledger for ThinkPixelAR.
+**Start with API-002 and DEMO-001.** Create one Session through the compiled
+service, then replay the request. This first check needs PostgreSQL and an
+approved local configuration. It can run without Kata, a model or AG.
 
-Cross-repository development priority is defined by:
+[Demo scenario](PLAN.md#14-delivery-phases-and-exit-gates) · [MVP criteria](PLAN.md#13-mvp-definition) · [Release gates](PLAN.md#18-rc-and-release-promotion-quality-gates)
 
-https://github.com/bdobrica/ThinkPixel/blob/main/docs/development/ALIGNMENT.md
+## Current demo/RC track
 
-Prioritize the current demo/RC track in `PLAN.md` §14. Within that track, work on the smallest actionable item or tightly coupled group that advances the next observable milestone.
+### Demo A — Codex actually runs
 
-Do not block demo-path work on unrelated earlier TODO items merely because they appear first chronologically.
+[CDX-016](docs/evidence/cdx-016-kata-codex.md) ran pinned Codex in Kata with a
+loopback model. Keep this as the baseline. CDX-015 conformance and CDX-019
+phase closure remain open.
 
-Accepted architectural decisions, published contracts, authority boundaries, credential isolation, fencing, and other core security invariants still apply. Broad qualification, exhaustive negative testing, production operations, and release-promotion gates may remain pending unless they expose a problem in the current demonstrated path.
+### Demo B — compute dies, Session survives
 
-An item is checked only after its claimed behavior has meaningful acceptance evidence.
+**Show today.** Follow the [standalone setup](test/e2e/standalone/README.md)
+with the pinned image and worker, SSH access, a migrated disposable PostgreSQL
+database and a fresh scratch slot. Run `sh test/e2e/standalone/run.sh`. Expect
+`E2E-001 LIVE PASS`, `E2E-002 LIVE PASS` and `E2E-003 LIVE PASS`. Use the [continuity evidence](docs/evidence/e2e-002-continuity.md)
+to explain what survived replacement. The test drives the lifecycle, writes the file and simulates the model.
 
-Follow the coding-agent and commit protocol in `PLAN.md` after every completed implementation item.
+**Check LLM-001 in parallel.** From a trusted host, run the pinned Codex 0.155.0
+client through one native OpenAI route on LLMGW. Verify streamed
+`POST /v1/responses`, completion, request ID and usage. Report an unsupported
+stream to LLMGW and continue the local steps with the loopback model. If the
+gateway requires an AG Run, move the AG handoff below ahead of the live turns.
 
-Status notation:
+**Build in this order.** Each step closes a gap between existing components.
+Keep the deterministic test as a regression check.
 
-- `[ ]` pending
-- `[x]` implemented and verified
+- [ ] DEMO-001 **Create a Session.** Wire API-002 and SES-001 into [thinkpixelar](cmd/thinkpixelar/main.go) on loopback. With explicit local authentication, repeat `POST /v1/sessions` as the same caller with the same body and idempotency key. Verify one Session in `PROVISIONING`. Reject unauthenticated requests and prevent local authentication in production.
+- [ ] DEMO-002 **Admit one Execution.** Have the worker provision an empty Workspace (WSP-002) and move the Session to `READY`. Submit `POST /v1/sessions/{session_id}/executions` (EXE-001) and replay the request. Expect one Execution and one grant without manual database changes.
+- [ ] DEMO-003 **Run one turn.** Acquire one Kata Sandbox for the current Attempt. Connect the [trusted evidence publisher](docs/operations/agentd-hosting.md) for the demo worker. Dispatch through authenticated, fenced `agentd` without `kubectl exec` or test callbacks. Verify a single Codex turn and no start with stale evidence.
+- [ ] DEMO-004 **Show the result.** Validate CDX-007 and CDX-008 observations against the current Attempt and disclosure policy. Persist allowed events and the terminal outcome. Reconnect with `Last-Event-ID` through EVT-001 and EVT-002. Verify the final result agrees with EXE-003 without dispatching again. Use a small terminal command to show the turn and label the simulated model.
+- [ ] DEMO-005 **Load one review file.** Create a separate Session with one approved [artifact source](docs/contracts/workspace-sources.md). Verify the digest before publishing `/workspace/context.txt`. Run the first review through the same command with read-only Codex. Reject a mismatched artifact.
+- [ ] DEMO-006 **Suspend and delete.** Quiesce writes and export only the file and required Codex state (CDX-012). Verify durability, retention and credential exclusion before signing and committing the checkpoint (WSP-003, CHK-001). Retire authority, detach, suspend via SES-004 and confirm deletion of the original Sandbox and Pod. Block release on missing proof.
+- [ ] DEMO-007 **Continue on fresh compute.** Use the [resume command](cmd/thinkpixel-session-resume/README.md) with CHK-002 and SES-005–006. Verify the file digest, exact thread and prior assistant turn with no model call or Execution grant during restore. Admit a new Execution and Attempt with fresh authority. Reject the old grant and any stale writer. Fail if Codex starts a new thread.
+- [ ] DEMO-008 **Record the live review.** Run the [two prompts](PLAN.md#review-after-sandbox-deletion) through LLMGW with scoped credentials and verified egress (LLM-001–004, NET-001–003). Extend the terminal command to show both answers, request IDs, usage and the identity checks. Verify retired credentials fail. Keep secrets and raw payloads out of logs. Repeat with a changed diff and verify the recommendation changes.
 
-Completion metadata format:
+**Stop and show Demo B** when another operator can repeat the review after
+confirmed sandbox deletion. Record the pinned revisions, command and limits.
+Mid-turn loss recovery (REC-004), additional adapters and general storage
+qualification can wait unless they block this path.
+
+### Demo C — governed ThinkPixel path
+
+1. **Obtain real authority.** Resolve the blocking [AG worker gaps](docs/contracts/thinkpixelag-authority-integration.md) with ThinkPixelAG. Start with TAG-001–004 for admission. Connect the required TAG-005–012 checks for binding, lease, fencing, cancellation and reporting. Use a new AG-bound Session for both Runs.
+2. **Show one approved action.** Materialize a governed revision (TPG-005). Verify a denied request creates no comment. Approve a distinct `github.pull.comment` via AG and TG on a demo PR. Show exactly one comment URL. Reconcile any uncertain outcome before retrying (TPG-001–004, TPG-006).
+3. **Prove continuation.** Repeat the follow-up under a fresh Run. Verify cancellation, revocation, stale credential rejection and trace correlation (EXE-005, SES-007, SEC-002–003, E2E-004–009). Package the reproducible scenario and reset command in MVP-007.
+
+Evaluate the standalone (MVP-001–003) and integrated (MVP-004–006) gates
+separately. A recording alone does not close either milestone.
+
+### Using the ledger
+
+Follow [platform alignment](https://github.com/bdobrica/ThinkPixel/blob/main/docs/development/ALIGNMENT.md)
+and the [implementation and commit instructions](PLAN.md#16-coding-agent-operating-instructions).
+Use the queue above to select work across phases. Keep accepted decisions,
+contracts, authority boundaries, credential isolation and fencing in force.
+
+`[ ]` means pending. Mark `[x]` only for behavior verified within its stated
+scope. Record completion alongside the item using the existing format.
 
     — completed YYYY-MM-DD, commit <sha>, evidence: <commands/artifacts>
 
@@ -176,39 +217,6 @@ Completion metadata format:
 
 ---
 
-## Current demo/RC track
-
-The current execution order is capability-driven rather than strictly numerical.
-
-### Demo A — Codex actually runs
-
-Prioritize:
-
-`CDX-003 -> CDX-004 -> CDX-006 -> CDX-007 -> CDX-008 -> CDX-009 -> CDX-016`
-
-Do enough malformed/crash/version handling to make this path reliable, but do not delay the first real turn for optional fork support or broad adapter qualification.
-
-### Demo B — compute dies, Session survives
-
-Prioritize the minimum Phase 6 path required for:
-
-`Session -> Execution -> events -> durable Workspace/checkpoint -> sandbox deletion -> replacement sandbox -> continuation`
-
-This includes the relevant `AUT`, `SES`, `EXE`, `EVT`, `WSP`, `CHK`, `REC`,
-`SEC-001`, and `E2E-001..003` items.
-
-### Demo C — governed ThinkPixel path
-
-Prioritize the Phase 7 subset required for:
-
-`AG → AR → Codex/LLMGW → TG/GitHub → suspend → sandbox replacement → continuation`
-
-Then package `MVP-007` as the reproducible golden-path demo.
-
-Items outside these paths remain valid backlog but should not preempt the current milestone unless they become concrete blockers.
-
----
-
 ## Phase 5 — Harness contract and Codex adapter
 
 - [x] HNS-001 Implement generic `HarnessAdapter` interface and capability model. — completed 2026-09-23; [ADR-0044](docs/adr/0044-harness-application-port.md), [evidence](docs/evidence/hns-001-harness-port.md). Fenced lifecycle requests, neutral handles, bounded-stream contract and fail-closed registered capability checks; runtime implementation and qualification follow in HNS-002–004/CDX.
@@ -240,7 +248,7 @@ Items outside these paths remain valid backlog but should not preempt the curren
 ## Phase 6 — Stateful standalone Runtime MVP
 
 - [ ] API-001 Implement OIDC/JWT verification, issuer/audience/algorithm/expiry validation, and claim-to-principal/tenant mapping.
-- [x] API-002 Implement explicitly configured development/local authentication mode that cannot accidentally activate in production configuration. — completed 2026-10-28; explicit loopback-only bearer authentication, fixed operator identity, absolute expiry, secret redaction and service-entrypoint wiring. Configuration/HTTP/process race tests verify production rejection, spoofing/duplicate-token denial, expiry and rotation. [Configuration and verification](docs/configuration.md#local-api-authentication-for-the-standalone-demo). API-001 and Session/Execution service/worker composition remain pending.
+- [ ] API-002 Implement explicitly configured development/local authentication mode that cannot accidentally activate in production configuration.
 - [x] AUT-001 Implement bounded `LocalAuthority` using operator-defined Runtime Profile, duration, resource, and network constraints. — completed 2026-09-27; explicit local admission, operator-approved runtime/profile snapshots, finite deadlines, resource/network ceilings and transactional grant replay; [scope and verification](docs/evidence/aut-001-local-admission.md). Integrity validation and cancellation/expiry are implemented in AUT-002; API composition remains SES-001 / EXE-001–002.
 - [x] AUT-002 Make local authority grants immutable after issuance except for cancellation/expiry state. — completed 2026-09-27; durable immutable snapshots, integrity validation and monotonic cancellation/expiry; [scope and verification](docs/evidence/aut-002-immutable-local-grants.md). Full terminal reporting and Execution/Attempt composition remain.
 - [x] AUT-003 Clearly expose local-authority mode in telemetry/API so it cannot be mistaken for AG-governed execution. — completed 2026-09-27; startup warning, labeled local operations, bounded mode metrics and `/authorityz` diagnostics; [scope and verification](docs/evidence/aut-003-authority-visibility.md). Per-Execution API/SSE labels remain part of SES-001 / EXE-001–002 composition.

@@ -2,19 +2,24 @@
 
 ## 1. Purpose
 
-This document describes the implementation path for ThinkPixelAR.
+ThinkPixelAR is the Agent Runtime for ThinkPixel. Its job is to preserve a
+Session and its work when compute disappears. An operator should be able to
+review a small change, delete the sandbox and ask a follow-up in a fresh
+sandbox without repeating the task or reusing the first Execution's authority.
 
-The immediate objective is not independent repository completeness. It is to produce a useful, reproducible runtime vertical slice that can become a capability-scoped release candidate while preserving AR's security, authority, and component boundaries.
+**Next deliverable** — a terminal review with two real Codex turns through
+ThinkPixelLLMGW on the existing Kata homelab. Start with the
+[active tasks](TODO.md#current-demorc-track). [Section 14](#14-delivery-phases-and-exit-gates)
+defines what to show and when to stop. The [MVP criteria](#13-mvp-definition)
+and [release gates](#18-rc-and-release-promotion-quality-gates) are separate.
 
-ThinkPixelAR is the **Agent Runtime** component of the ThinkPixel stack. It provides durable agent sessions, execution materialization, sandbox lifecycle, harness adaptation, workspace persistence, recovery, and runtime observability while keeping governance, model access, tool authorization, and guardrails outside the untrusted agent execution environment.
-
-`TODO.md` tracks implementation work. Pending work may be reordered or deferred according to the current platform development alignment without rewriting completed implementation history.
-
-The core design thesis is:
+| Already exercised | Remaining work |
+| --- | --- |
+| [Codex 0.155.0 in Kata](docs/evidence/cdx-016-kata-codex.md) with a loopback model | Connect the running service to the harness and route a real streamed turn through LLMGW. |
+| [Replacement resume](docs/evidence/ses-005-session-resume.md) restored one file and the exact Codex thread on fresh compute | Let the service authenticate the caller, dispatch the turn and prepare the checkpoint without test helpers or manual SQL. |
+| [Fresh local authority](docs/evidence/e2e-003-fresh-authority.md) in the controller test | Deliver credentials over authenticated transport, enforce fresh gateway access and then connect AG and TG. |
 
 > **Agents are untrusted. Authority lives outside the agent. Compute is disposable. State is durable. Runtime boundaries are replaceable.**
-
-A ThinkPixelAR Session must be able to outlive any individual harness process, Kubernetes Pod, sandbox, Kata VM, node, or AR process.
 
 ---
 
@@ -57,6 +62,10 @@ When integrated with the complete ThinkPixel stack:
 - **ThinkPixelGR** evaluates applicable content/risk policy through the appropriate gateway boundary;
 - **Kubernetes Agent Sandbox** provides the default Kubernetes sandbox lifecycle primitive;
 - **Kata Containers** is the initial preferred strong-isolation runtime for high-risk execution profiles.
+
+Workspace ownership depends on the selected provider. With local storage, AR
+owns the Workspace lifecycle and generations. With **ThinkPixelWS**, WS owns
+them and AR coordinates authorized attachment and checkpointing.
 
 ThinkPixelAR must also remain useful as an independent open-source component. Integrations therefore use explicit ports and adapters rather than hard dependencies.
 
@@ -163,23 +172,27 @@ ThinkPixelAR uses a bounded local execution-authority adapter. Runtime limits an
 
 ThinkPixelAG is authoritative for governed Runs, agent versions, resource envelopes, revocation, leases, and fencing. ThinkPixelAR behaves as an execution worker/control plane under that authority.
 
-The domain layer must not know which mode is active.
+Keep provider-specific transport and policy behind the authority port. The domain enforces the immutable binding.
 
 ---
 
 ## 4. Architecture decisions
 
-These decisions are provisional until captured as ADRs.
+Use the [accepted ADRs](docs/adr/README.md) and [published contracts](docs/contracts/README.md) for implementation. Examples below illustrate the design. Decisions without an accepted ADR remain provisional.
 
 ### 4.1 Deployment shape
 
-Start as a modular Go service with three binaries:
+The core deployment assigns responsibilities to three binaries. Phase 6 tracks which paths still need to be connected.
 
 - `thinkpixelar` — API, Session service, execution reconciler, persistence coordination;
 - `thinkpixel-agentd` — sandbox-local harness supervisor and protocol bridge;
 - `migrate` — explicit PostgreSQL migration command.
 
-`thinkpixel-agentd` is operational infrastructure inside the sandbox and is not a trusted authorization boundary.
+The standalone restore path also uses the operator command
+[`thinkpixel-session-resume`](cmd/thinkpixel-session-resume/README.md) and a
+guest `thinkpixel-resume-probe`. The probe verifies restoration without starting
+a turn. `thinkpixel-agentd` supervises the harness inside the untrusted sandbox.
+Authorization stays outside it.
 
 The first release uses a single Kubernetes cluster.
 
@@ -249,48 +262,24 @@ encrypted storage qualification follow ADR-0014.
 
 ### 4.7 Runtime authority port
 
-AR must not contain hard-coded ThinkPixelAG domain semantics.
+The [RunAuthority contract](docs/contracts/run-authority.md) defines admission,
+validation, heartbeat, completion, failure and cancellation for one Execution.
+Keep AG transport types behind the adapter.
 
-Define a bounded authority port such as:
-
-    type RunAuthority interface {
-        Admit(ctx context.Context, req ExecutionRequest) (ExecutionGrant, error)
-        Validate(ctx context.Context, grant ExecutionGrant) error
-        Heartbeat(ctx context.Context, grant ExecutionGrant, attempt AttemptRef) error
-        Complete(ctx context.Context, grant ExecutionGrant, result Result) error
-        Fail(ctx context.Context, grant ExecutionGrant, failure Failure) error
-        Cancel(ctx context.Context, grant ExecutionGrant) error
-    }
-
-Exact operations are finalized against ThinkPixelAG's actual worker/run API during Phase 0.
-
-Implementations:
-
-    LocalAuthority
-    ThinkPixelAGAuthority
-
-`LocalAuthority` is intentionally simpler and must not silently claim enterprise governance guarantees.
+- `LocalAuthority` applies explicit operator limits. Label local work throughout the API, events and operator output.
+- `ThinkPixelAGAuthority` must claim the exact Run admitted by AG. A public Run ID alone cannot start execution. The [AG integration contract](docs/contracts/thinkpixelag-authority-integration.md) identifies the worker API gaps and required proof of grant, lease and fence. If that proof is missing, stop governed work. Never substitute local authority.
 
 ### 4.8 Session version binding
 
-Session continuity and immutable agent versions create a cross-component contract that must be settled before implementation.
+[ADR-0001](docs/adr/0001-immutable-session-runtime-binding.md) binds the approved
+runtime specification and authority mode atomically at Session creation, before
+any source materialization or compute acquisition. Keep the binding unchanged
+throughout the Session.
 
-The preferred rule is:
-
-> A Session becomes bound to one immutable agent runtime/version digest when first materialized.
-
-Subsequent Runs under that Session must either:
-
-1. be admitted against that same approved, non-revoked version; or
-2. explicitly perform a governed Session migration/fork to another version.
-
-A Session must not silently resume vendor state using a different harness or agent image.
-
-If a bound version is revoked, resume fails closed until policy allows a migration path.
-
-ThinkPixelAG integration must provide sufficient evidence for AR to verify the version used by each governed Run.
-
-Automatic Session migration between agent versions is outside the first release candidate.
+Every Execution requires fresh admission against that binding. Reject a changed,
+revoked or unverified runtime before starting work. A governed demonstration uses
+a new AG-bound Session. It cannot upgrade a local Session in place. Automatic
+version migration is outside the first release candidate.
 
 ### 4.9 Agent Library and OCI
 
@@ -384,8 +373,8 @@ Claude and Copilot adapters are post-MVP work and should be added only after the
 Implemented bootstrap/process startup decisions are in
 [ADR-0023](docs/adr/0023-agentd-readonly-bootstrap.md). The durable responsibility
 and trust boundary is the [agentd contract](docs/contracts/agentd.md).
-Implemented supervisor/transport decisions are in ADRs 0030–0042. Integrated
-acceptance and remaining recovery/final reporting are tracked in Phase 4 below.
+ADRs 0030–0042 cover supervisor and transport decisions. Phase 4 records
+controlled-process acceptance. Phase 6 tracks the remaining execution and recovery work.
 
 ### 4.13 Sandbox transport
 
@@ -394,12 +383,13 @@ The implemented versioned schema and compatibility handshake are recorded in
 [ADR-0022](docs/adr/0022-agentd-protocol-handshake.md). The authenticated adapter is recorded in
 [ADR-0024](docs/adr/0024-agentd-authenticated-grpc-channel.md). Credential issuance
 and renewal are recorded in [ADR-0025](docs/adr/0025-agentd-credential-issuance.md).
-Durable admission, delivery and executable hosting are in ADRs 0040–0042;
-remaining integrated acceptance is tracked in Phase 4 below.
+ADRs 0040–0042 cover durable admission, delivery and executable hosting.
+Live admission depends on fresh, independently collected observations as
+specified by the [hosting runbook](docs/operations/agentd-hosting.md).
 
 ### 4.14 Workspace model
 
-A Workspace is durable Session state.
+A Session keeps a durable Workspace binding. An externally managed Workspace can outlive the Session.
 
 The root filesystem of the agent image is disposable.
 
@@ -426,7 +416,7 @@ A Workspace has:
 - integrity/provenance metadata;
 - lifecycle state.
 
-The release candidate supports one writable Workspace per Session.
+The first release candidate targets one writable Workspace per Session.
 
 Multiple concurrent mutable Executions against the same Workspace are forbidden by default.
 
@@ -471,9 +461,11 @@ Object storage may hold exported artifacts, metadata, and portable checkpoint pa
 
 Source acquisition must not require permanent enterprise credentials inside the agent sandbox.
 
-Define a Workspace Source abstraction.
+Use the [Workspace source contract](docs/contracts/workspace-sources.md) for
+source identity, verification and publication. WSP-002 covers the empty
+Workspace. A non-empty source needs its own materialization step.
 
-Sources may eventually include:
+Possible sources include
 
 - Git repository snapshot/bundle;
 - uploaded archive;
@@ -510,20 +502,12 @@ The Sandbox itself is not the Checkpoint.
 
 A Session can exist without running compute.
 
-Logical states should distinguish user/session state from sandbox implementation state.
+Keep Session lifecycle separate from Sandbox readiness.
 
-Expected Session states include approximately:
-
-    PROVISIONING
-    READY
-    ACTIVE
-    IDLE
-    SUSPENDED
-    DEGRADED
-    CLOSING
-    CLOSED
-
-Exact transitions are formalized in Phase 0.
+The [Session state machine](docs/contracts/session-state-machine.md) defines the
+transitions. [Resume](docs/contracts/suspend-resume.md) prepares compute while
+the Session stays `SUSPENDED`. A successful restore permits a later Execution.
+Restore itself issues no Execution grant and starts no turn.
 
 Suspension means:
 
@@ -638,7 +622,7 @@ Therefore gateway/runtime credentials injected into the sandbox must be:
 - revoked or naturally expired when the Execution ends;
 - useless as provider/downstream credentials.
 
-A resumed Session obtains fresh authority.
+A new Execution obtains fresh authority after successful restore.
 
 ### 4.26 Event model
 
@@ -789,9 +773,12 @@ Large artifacts should use an object store or external artifact provider.
 
 ### 4.33 Identity and tenant scope
 
-Public APIs authenticate using configured OIDC/JWT issuers.
-
-Tenant and principal identity derive from verified claims and configured mapping, never untrusted request JSON.
+API-001 covers public authentication through configured OIDC/JWT issuers.
+For the local demonstration, use API-002 on loopback with an explicitly
+configured development identity. Disable that mode in production. Derive
+tenant and principal from verified identity and trusted mapping. Never take
+either from untrusted JSON. Caller authentication and Execution authority
+are separate checks.
 
 Every durable tenant-owned resource contains tenant scope.
 
@@ -903,7 +890,9 @@ Changing operator configuration does not silently rewrite historical evidence.
 
 Attempt IDs are unique.
 
-A Sandbox replacement always creates a new Attempt unless recovery proves the old Attempt is still the same live execution instance.
+When replacing lost compute during an Execution, fence the prior Attempt and use
+a new Attempt. A planned resume between Executions prepares infrastructure only.
+The next admitted Execution gets its own Attempt.
 
 Stale Attempts cannot publish terminal results.
 
@@ -911,7 +900,10 @@ Stale Attempts cannot publish terminal results.
 
 ## 6. Public API surface
 
-The exact contract is finalized in Phase 0.
+Use the [OpenAPI source](docs/api/openapi.yaml) and [HTTP conventions](docs/api/http-conventions.md)
+for exact request, authorization and replay semantics. The routes below show planned coverage.
+Check the [service entry point](cmd/thinkpixelar/main.go) and
+[active tasks](TODO.md#current-demorc-track) for executable availability.
 
 ### 6.1 Session API
 
@@ -948,9 +940,13 @@ Responses expose both:
 Candidate endpoints:
 
     GET /v1/sessions/{session_id}/events
-    GET /v1/executions/{execution_id}/events
+    GET /v1/sessions/{session_id}/events/stream
+    GET /v1/executions/{execution_id}/events/stream
 
-SSE provides resumable ordered events.
+The first route lists Session events. The two `/stream` routes serve SSE.
+Resume with the last acknowledged Session sequence in `Last-Event-ID`.
+An Execution stream filters the same log, so visible IDs can have gaps.
+Keep these AR events distinct from the LLMGW Responses stream.
 
 ### 6.4 Runtime discovery
 
@@ -1282,7 +1278,9 @@ Every production adapter must declare and test:
 - unsupported capability behavior;
 - version incompatibility.
 
-Codex is the first adapter to pass the suite.
+Codex is the first adapter targeted for qualification. CDX-016 demonstrates
+native Kata execution. CDX-015 and CDX-019 remain open for adapter conformance
+and Phase 5 closure.
 
 A second substantially different adapter should eventually validate the abstraction, but is not required for the initial MVP.
 
@@ -1416,31 +1414,17 @@ The Session must either recover according to documented semantics or fail safely
 
 ## 13. MVP definition
 
-The MVP is not complete merely because a Pod launches Codex.
+Record the two-turn review as soon as it works. Keep these broader milestones
+open until their full acceptance tests pass.
 
-The MVP demonstration is:
+| Milestone | Required result |
+| --- | --- |
+| Standalone MVP | From a clean deployment, a caller creates a durable Session with an immutable runtime and a repository Workspace. AR runs Codex App Server under local authority in a Kubernetes Agent Sandbox with a strong-isolation Runtime Profile. It streams normalized events and commits Workspace and vendor state. After suspension and confirmed sandbox deletion, the caller resumes the Session on fresh compute and completes a second operation with new authority. |
+| ThinkPixel-integrated MVP | The same lifecycle operates under AG admission, leases and fencing. Model calls use LLMGW. The agent requests an authorized GitHub action through TG. Cancellation and revocation stop work, credentials stay isolated and the operator can correlate the two Runs with the same Session. |
 
-1. create a durable coding Session;
-2. bind it to an immutable Codex runtime package;
-3. materialize a repository Workspace;
-4. acquire a Kubernetes Agent Sandbox using a strong-isolation Runtime Profile;
-5. run Codex through App Server;
-6. execute one bounded operation;
-7. stream normalized events;
-8. persist Workspace/vendor state;
-9. suspend/release compute;
-10. resume the same Session on replacement compute;
-11. execute a second operation with fresh authority;
-12. survive deletion of the original Sandbox.
-
-The **ThinkPixel-integrated MVP** additionally demonstrates:
-
-- ThinkPixelAG Run admission and fencing;
-- model traffic through ThinkPixelLLMGW;
-- tool traffic through ThinkPixelTG;
-- no provider/downstream enterprise credentials in the sandbox;
-- cancellation/revocation;
-- cross-component traceability.
+Use the [end-to-end tests](#124-end-to-end-tests) and
+[integration tests](#125-thinkpixel-integration-tests) for qualification.
+An operator-run fixture test alone cannot close either MVP.
 
 ---
 
@@ -1448,44 +1432,75 @@ The **ThinkPixel-integrated MVP** additionally demonstrates:
 
 ### Platform development priority
 
-Cross-repository priority is defined by:
-
-https://github.com/bdobrica/ThinkPixel/blob/main/docs/development/ALIGNMENT.md
-
-That document determines which pending work is currently important. It may override the sequencing of pending PLAN/TODO work, but not accepted ADRs, published contracts, authority boundaries, credential isolation, or other core security invariants.
+[ThinkPixel development alignment](https://github.com/bdobrica/ThinkPixel/blob/main/docs/development/ALIGNMENT.md)
+sets cross-repository priority. It can reorder pending work while accepted ADRs,
+published contracts, component ownership, credential isolation and fencing stay
+in force. The [active queue](TODO.md#current-demorc-track) lists the next tasks and
+tracks completion. The numbered phases below record scope and exit criteria.
 
 ### Current priority — one demonstrable vertical slice
 
-Concentrate implementation on AR through Phases 4 → 5 → 6 → 7. The near-term
-result is a terminal-driven homelab demo, followed by RC qualification; a working
-demo alone does not establish platform-wide RC readiness. Use existing homelab
-resources and document stronger-infrastructure qualification separately.
+#### What can be shown now
 
-1. Control a real process: AGD-006/017, 007/008/009/012, then AGD-020 initial
-   composition and AGD-013 rotation/reconnect. Keep the isolation/replay checks
-   already implemented. Add command-specific security checks with their handlers.
-2. Execute one Codex turn in a Kata sandbox: HNS-001–004 and the Codex
-   startup/thread/turn/event/interrupt path. Pin the runtime OCI digest; dynamic
-   marketplace resolution is not a prerequisite.
-3. Expose Session → Execution → SSE → result with bounded LocalAuthority and
-   explicit local authentication (API-002 now wired into the binary; application
-   services/workers still need composition). This is the first standalone working slice.
-4. Persist `/workspace` and required Codex state using the smallest conforming
-   CSI/PVC WorkspaceProvider. Checkpoint, suspend, delete the sandbox, reconstruct
-   and continue the same Session with fresh authority and single-writer fencing.
-   Do not wait for the standalone ThinkPixelWS service.
-5. Route model traffic through LLMGW, then integrate AG grants/leases/revocation,
-   then one governed TG GitHub operation such as an explicitly approved PR review
-   comment. Keep provider/downstream credentials outside the sandbox.
-6. Package a predictable sample task/repository, deploy/reset command and scenario
-   command with correlated Run/Execution/Attempt/TG/LLMGW identifiers (MVP-007).
+Demo A ran pinned Codex inside Kata. Demo B has a [live infrastructure
+test](test/e2e/standalone/README.md) with a real resume executable, two
+Executions, fresh volumes and a simulated model. It checks
+[conversation and file continuity](docs/evidence/e2e-002-continuity.md) and
+[local authority retirement](docs/evidence/e2e-003-fresh-authority.md). The test
+writes the file. It uses Kubernetes exec and controller-side credentials.
+Keep this deterministic regression test when adding the live path.
 
-Advance these slices without waiting for unrelated MEM/MP/WS/GR features, a UI,
-warm pools, multi-cluster support, forks or production backup/restore. Changes in
-peer repositories are limited to demonstrated demo integration needs. Extended
-negative/chaos qualification can follow the first working path; required authority,
-credential isolation and fencing checks accompany each implemented path, and all
-existing phase/release gates remain required before claiming those milestones.
+Show progress before the gateway is ready. At DEMO-004, stream a single
+turn through the service. At DEMO-007, run the two-turn flow through the
+same service with the loopback model. Label the simulated response in both
+cases. DEMO-008 replaces it with a live route.
+
+#### Review after sandbox deletion
+
+Use one approved ARM64 Kata profile, the pinned Codex 0.155.0 image, the existing
+bounded export and a read-only review. Show the operator the two answers and the
+identity changes in one terminal. Use this sample task for the first recording.
+
+1. Supply a small, immutable diff in `/workspace/context.txt` through an approved [Workspace source](docs/contracts/workspace-sources.md). Change a free-shipping rule from `total >= 50` to `total > 50`. Ask **“Review the diff in context.txt. Which customers lose free shipping? Give the finding a short name.”**
+2. Stream the answer and show a correlated LLMGW request ID and usage. Let the Execution finish. Quiesce writes, verify the file and allowed Codex state, commit the signed checkpoint, retire the first authority and suspend. Require a safe release decision before deleting compute.
+3. Confirm that the old Sandbox and Pod are gone. Restore onto new compute from the committed export. Check the original file digest and exact thread. The readiness probe must make no model call. Admit a fresh Execution only after restoration succeeds.
+4. Ask **“Using the name you gave that finding, what regression test would catch it?”** Supply neither the original answer nor the threshold in that follow-up. Expect a test where an order of exactly 50 still qualifies for free shipping. Repeat with a different threshold in a separate Session.
+
+| Keep across the two turns | Change between turns | Reject |
+| --- | --- | --- |
+| Session, Workspace, runtime digest, Codex thread and file digest at restore | Sandbox and Pod UIDs, Execution ID, Attempt ID, Session execution generation and grant | An old grant, a stale writer, a different thread or any model call during restore |
+
+Confirm the earlier assistant turn in restored history using a bounded check.
+A plausible answer alone cannot prove continuity. Keep raw conversation and
+credential material out of diagnostic output. Label the authority mode, model
+route and any remaining fixtures. **Record this once both turns use a real
+model and the continuity checks pass.** Leave the broader MVP gates open.
+
+#### External dependencies
+
+- **LLMGW.** Check the pinned client's actual `POST /v1/responses` request and streamed events against one native route early. The [reviewed gateway version](https://github.com/bdobrica/ThinkPixelLLMGW/blob/0615c36693b0486e51d9a2e80db2c7996171c585/llm_gateway/internal/responses/capabilities.go#L31-L37) rejects Responses streaming. Recheck the deployed version. Streaming Chat Completions alone cannot satisfy this check. LLMGW owns provider translation, credentials and usage. AR owns the client configuration and scoped delivery.
+- **AG.** Before a live sandbox call, verify that the gateway can enforce the [Execution credential contract](docs/security/execution-credentials.md) for the selected authority mode. If it requires an AG Run, bring the AG worker handoff forward and run both turns in a new AG-bound Session. Never invent a Run ID or pass a shared key into the guest. The [AG integration guide](https://github.com/bdobrica/ThinkPixelAG/blob/3c4b5db65340581f547287af16efd4fe44113868/docs/operations/integrations.md) distinguishes public admission from worker operations.
+- **TG.** Use a governed source and a single `github.pull.comment` on a dedicated PR. TG needs a working authenticated invocation endpoint and an AG decision for the exact operation. Its [connector evidence](https://github.com/bdobrica/ThinkPixelTG/blob/188f0c51ac0920e505a743cd0865f2db85cbbb10/docs/connectors/github-pull-comment-qualification.md) uses a simulated GitHub server. An uncertain write requires reconciliation or manual review before any retry.
+
+While a peer dependency is blocked, continue the local execution and recovery
+work. For live calls, enforce the selected [network profile](docs/contracts/network-profiles.md)
+and deliver separate, short-lived gateway credentials through the authenticated,
+fenced `agentd` channel. Refuse work if the required checks are unavailable.
+
+#### Demonstrating one governed GitHub action
+
+For Demo C, start under AG authority with an approved repository revision. Correlate the
+first Run, Execution, Attempt and model request with the TG invocation. Show
+that denial produces no comment, then approve a distinct request and show the
+single resulting GitHub comment URL. Complete the Run, suspend, delete compute
+and repeat the follow-up under a second admitted Run on the same bound Session.
+A replay must neither post another comment nor revive the old authority.
+
+Stop adding features when another operator can reproduce this sequence.
+Pin the working revisions, prerequisites, reset procedure and limits in MVP-007.
+Defer additional providers, harnesses, UI, full WS integration, marketplace,
+memory, warm pools and broad failure testing unless the demonstrated path
+depends on them. Keep all applicable phase and release gates for their claims.
 
 ### Phase 0 — Decisions, threats, and contracts
 
@@ -1579,8 +1594,7 @@ later phases.
 Completed for the homelab substrate scope; see [Phase 3 evidence](docs/phase-3-evidence.md)
 and [ADRs 0005–0021](docs/adr/README.md) for implemented decisions.
 
-Next: Phase 4 supervisor/transport, Phase 5 harness, then Phase 6 durable
-Workspace/bootstrap/authority and effective-infrastructure service composition.
+Phase 6 still needs to connect live infrastructure verification to execution.
 Missing effective proof continues to withhold secure READY. Larger production
 qualification remains [documented future work](docs/operations/rc-infrastructure.md)
 under ADR-0014; no paid infrastructure is required to continue.
@@ -1590,14 +1604,13 @@ under ADR-0014; no paid infrastructure is required to continue.
 Complete for the initial runnable application scope (AGD-001–020); see
 [Phase 4 closure evidence](docs/phase-4-evidence.md) and
 [ADRs 0022–0043](docs/adr/README.md) for implemented decisions.
-Next: Phase 5, starting with HNS-001–004 and the Codex adapter.
 Live deployment qualification still requires a trusted homelab evidence publisher
 and repetition against live provider observations; follow the
 [hosting runbook](docs/operations/agentd-hosting.md). Fixture observations do not
 establish live readiness or relax admission. Durable safe-replacement admission
 belongs with Phase 6 recovery (REC-002–006); ambiguous outcomes remain pending
-until recovery can establish safety. Trusted checkpoint publication also remains
-Phase 6. Retain the homelab scope and no-cost RC track.
+until recovery can establish safety. Phase 6 connects trusted checkpoint
+publication to the running service. Retain the homelab scope and no-cost RC track.
 
 The controlled-harness application exit criterion is met: authenticated start,
 monitoring, interrupt and reconnect retain trusted authority and durable replay
@@ -1634,62 +1647,44 @@ CDX-016 runs the real pinned ARM64 driver and supervisor probes in a native Kata
 Agent Sandbox; see [sandbox evidence and limits](docs/evidence/cdx-016-kata-codex.md).
 The model response is a loopback fixture; this does not establish live gateway
 integration or complete application hosting.
-Next: compose the Phase 6 Session/Execution/event and durable continuation path,
-then the governed model/tool route. Do not delay that slice for a general adapter
-ecosystem or optional fork features. Retain fail-closed authority, transport and
-live infrastructure admission requirements.
+CDX-005 verifies [exact thread resume](docs/evidence/cdx-005-thread-resume.md).
+SES-005 and SES-006 use that capability on replacement compute. Keep the
+[supervised startup boundary](docs/adr/0050-codex-supervised-initialization.md)
+when adding a live route. Qualify CDX-015 separately.
 
-Implement:
-
-- HarnessAdapter interface;
-- conformance harness;
-- Codex App Server adapter;
-- Codex OCI runtime package;
-- thread creation/resume (CDX-004/005 protocol paths complete; trusted cold-resume composition remains Phase 6);
-- turn execution;
-- streaming normalization;
-- interrupt;
-- vendor-state persistence;
-- compatibility/version validation.
+Prioritize the state allowlist and credential exclusions in CDX-012 for the
+two-turn review. Keep protocol failure handling, crash classification, version
+checks, isolation tests and compatibility documentation in the Phase 5 backlog.
+Optional thread fork support can wait.
 
 Exit when Codex passes the defined adapter conformance suite inside the Kubernetes sandbox.
 
 ### Phase 6 — Stateful standalone Runtime MVP
 
-Implement:
+| Area | Implemented boundary | Missing from the executable path |
+| --- | --- | --- |
+| API and authority | SES-001, AUT-001–003 and EXE-001–004 provide bounded local admission, status and signal acceptance. | Wire verified callers and authorization into the service, provision the Workspace, dispatch work and report outcomes. Retrieval, close, signal delivery and cancellation retain their own tasks. |
+| Events | EVT-001 and EVT-002 can replay and follow persisted events. CDX-007 and CDX-008 provide harness observations. | Validate the current Attempt, apply disclosure rules and publish durable events and result references from real turns. |
+| Storage | WSP-001–003 and CHK-001–002 provide claims, generations, signed publication and restore validation. | Connect trusted quiescence, durability, signer and retention checks to a worker. The bounded file export does not qualify CSI snapshots or general repository restore. |
+| Suspend and resume | SES-004 records suspension and cleanup requests. SES-005 and SES-006 restore a bounded export and the exact thread. SEC-001 fences competing writers. | Prepare the export outside tests, confirm release and attach the restored Workspace to the next admitted Execution. Complete end-to-end credential retirement under SES-007. |
+| Recovery | REC-004 handles replacement before work starts. | Unexpected loss during a turn still needs checkpoint and outcome reconciliation. A planned stop between turns cannot close REC-004. |
 
-- public Session API (SES-001 durable creation and local runtime resolution implemented; API-002 supplies explicit local authentication in the binary, while service/policy composition, production OIDC, retrieval, close and Workspace materialization remain);
-- Execution API (EXE-001 local creation and durable admission plus EXE-002 immutable grant/runtime binding and reconstruction plus EXE-003 status retrieval and EXE-004 durable signal acceptance implemented; authentication/policy composition, materialization, signal delivery, cancellation and AG admission remain);
-- SSE events (EVT-001/EVT-002 Session and Execution replay/live streams implemented; harness publication and executable authentication/disclosure wiring remain);
-- LocalAuthority (AUT-001 bounded admission, AUT-002 immutable grants with cancellation/expiry validation, and AUT-003 mode telemetry/deployment diagnostics implemented; terminal reporting and API/Execution composition remain);
-- durable Workspace;
-- checkpoint;
-- suspend (SES-004 atomic READY/IDLE boundary, checkpoint validation, replay and fenced cleanup intents implemented; detached standalone Workspace required; HTTP/worker and concrete verification composition remain);
-- cold resume (SES-005 now supplies a bounded standalone operator executable, concrete Kubernetes materialization/readiness, validated file export delivery, supervised Codex restoration, fresh-grant attachment handoff and cleanup; general HTTP/export lanes and SES-007 external revocation composition remain);
-- replacement Sandbox recovery (REC-004 pre-execution replacement and acquisition implemented; running-work checkpoint/outcome recovery and executable policy/materialization composition remain);
-- single-writer Session fencing (SEC-001 database uniqueness, serialized admission and Attempt parent-lock fencing implemented; PostgreSQL/HTTP race coverage).
-
-E2E-001 now joins these services in an operator-run live Kubernetes integration test: two Kata Sandboxes, fresh PVCs, signed checkpoint restoration and two locally admitted Executions. [Reproduction and fixture boundaries](test/e2e/standalone/README.md). Replacement resume now uses the real SES-005 operator executable and guest probe, including restart replay. Authentication, ordinary Execution dispatch, checkpoint preparation and the loopback model remain fixtures, so this evidence does not satisfy the full executable MVP exit gate.
-
-Exit when the standalone MVP flow survives complete sandbox deletion between two user interactions.
-
-This is the first externally usable ThinkPixelAR milestone.
+Exit when the [standalone MVP](#13-mvp-definition) survives complete sandbox
+deletion between user interactions from a clean deployment. Require executable
+authentication and dispatch, the checkpoint worker and authenticated transport.
+Record remaining limitations and the demonstrated configuration in MVP-001–003.
 
 ### Phase 7 — ThinkPixel integrated MVP
 
-Implement:
+Claim the exact external Run through the versioned AG worker contract. Validate
+the immutable version, limits, lease and fence before forwarding work. Make
+completion idempotent and enforce cancellation, revocation and deadline changes.
+Use the approved source, model and tool routes in [Demo C](#demonstrating-one-governed-github-action).
 
-- ThinkPixelAG authority adapter;
-- immutable version binding;
-- AG lease/fencing integration;
-- Run-bound authority;
-- ThinkPixelLLMGW runtime configuration;
-- ThinkPixelTG runtime configuration;
-- governed Workspace-source flow;
-- cancellation/revocation propagation;
-- integrated correlation/evidence.
-
-Exit when the complete governed "review PR, suspend, resume tomorrow, continue" scenario passes end-to-end without raw provider/downstream credentials entering the sandbox.
+Exit when the governed PR review and continuation pass on replacement compute,
+with correlation evidence and no long-lived provider or downstream credentials
+in the guest or checkpoint. Package the demo under MVP-007. Verify the integrated
+MVP separately under MVP-004–006.
 
 ### Phase 8 — Recovery, fork, security, and performance hardening
 
@@ -1735,7 +1730,11 @@ Exit when a disposable production-like cluster passes install, upgrade, disrupti
 
 ### Phase 10 — Release-candidate closure
 
-Run all verification gates.
+This phase covers broad release qualification and promotion (RC-001–028).
+Keep both planning files during the demo and the first capability-scoped RC.
+Use [section 18](#18-rc-and-release-promotion-quality-gates) to select the applicable gate.
+
+Run all verification gates for promotion.
 
 Resolve critical/high findings.
 
@@ -1832,7 +1831,7 @@ Expected ADRs include at least:
 - warm-pool tenant residue model;
 - persistence/outbox design.
 
-At RC closure:
+At broad release closure under Phase 10, follow this sequence.
 
 1. reconcile this plan with actual implementation;
 2. preserve durable rationale in ADRs and permanent docs;
@@ -1852,7 +1851,7 @@ It demonstrates a specific supported vertical slice and does not imply complete 
 
 ### Initial demo/RC gate
 
-The first RC requires:
+A recorded demo becomes a candidate only after all of the following checks pass.
 
 - the advertised standalone and/or integrated golden path to run reproducibly;
 - clean builds for the participating artifacts;
