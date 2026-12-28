@@ -1,7 +1,10 @@
 # ThinkPixelAR TODO
 
-**Next on the API path is DEMO-003.** The compiled service can provision a local
-Workspace in Kata, move the Session to `READY`, and admit one Execution on replay.
+**Next on the API path is live Kata qualification for DEMO-003.** The compiled
+service provisions the Workspace and acquires the Execution Sandbox. The local
+gateway test passed two turns in separate Codex processes on the same thread.
+The compiled Kata path still needs a successful authenticated turn and fresh
+compute continuation. [Milestone 1 runbook](docs/operations/local-milestone-one.md)
 
 [Demo scenario](PLAN.md#14-delivery-phases-and-exit-gates) · [MVP criteria](PLAN.md#13-mvp-definition) · [Release gates](PLAN.md#18-rc-and-release-promotion-quality-gates)
 
@@ -36,7 +39,7 @@ Keep the deterministic test as a regression check.
 - [x] DEMO-001 **Create a Session.** — completed 2026-12-28. The compiled service returned the same `201` Session on replay, including after restart. PostgreSQL held one `PROVISIONING` Session. Missing and invalid credentials were rejected, and production rejected local authentication at startup. [Reproduce the check](cmd/thinkpixelar/README.md#demo-001-create-and-replay-a-session).
 - [x] DEMO-002 **Admit one Execution.** On 2026-12-28 the compiled service materialized both empty Workspace volumes on `k3spi-02`, deleted the Kata initializer, and emitted the Session `READY` event. EXE-001 replay returned the same Execution, with one Execution and one grant in PostgreSQL. [Local configuration](cmd/thinkpixelar/README.md#demo-002-provision-and-admit-an-execution).
 - [ ] DEMO-003 **Run one turn.** Acquire one Kata Sandbox for the current Attempt. Connect the [trusted evidence publisher](docs/operations/agentd-hosting.md) for the demo worker. Dispatch through authenticated, fenced `agentd` without `kubectl exec` or test callbacks. Verify a single Codex turn and no start with stale evidence.
-- [ ] DEMO-004 **Show the result.** Validate CDX-007 and CDX-008 observations against the current Attempt and disclosure policy. Persist allowed events and the terminal outcome. Reconnect with `Last-Event-ID` through EVT-001 and EVT-002. Verify the final result agrees with EXE-003 without dispatching again. Use a small terminal command to show the turn and label the simulated model.
+- [ ] DEMO-004 **Show the result.** Validate CDX-007 and CDX-008 observations against the current Attempt and disclosure policy. Persist allowed events and the terminal outcome. Reconnect with `Last-Event-ID` through EVT-001 and EVT-002. Verify the final result agrees with EXE-003 without dispatching again. Run [the terminal command](docs/operations/local-milestone-one.md#run-the-review) and verify the live model result.
 - [ ] DEMO-005 **Load one review file.** Create a separate Session with one approved [artifact source](docs/contracts/workspace-sources.md). Verify the digest before publishing `/workspace/context.txt`. Run the first review through the same command with read-only Codex. Reject a mismatched artifact.
 - [ ] DEMO-006 **Suspend and delete.** Quiesce writes and export only the file and required Codex state (CDX-012). Verify durability, retention and credential exclusion before signing and committing the checkpoint (WSP-003, CHK-001). Retire authority, detach, suspend via SES-004 and confirm deletion of the original Sandbox and Pod. Block release on missing proof.
 - [ ] DEMO-007 **Continue on fresh compute.** Use the [resume command](cmd/thinkpixel-session-resume/README.md) with CHK-002 and SES-005–006. Verify the file digest, exact thread and prior assistant turn with no model call or Execution grant during restore. Admit a new Execution and Attempt with fresh authority. Reject the old grant and any stale writer. Fail if Codex starts a new thread.

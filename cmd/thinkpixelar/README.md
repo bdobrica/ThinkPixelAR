@@ -68,3 +68,7 @@ Execution. Its current state is visible through `GET /v1/executions/{id}`.
 
 The local-path volumes are node-local storage. Their size requests identify
 the approved allocation and do not provide a filesystem quota or CSI snapshot.
+
+See the [local Milestone 1 runbook](../../docs/operations/local-milestone-one.md)
+for the approved-file source, agentd and LLMGW setup, and the two-turn
+suspend and resume workflow.

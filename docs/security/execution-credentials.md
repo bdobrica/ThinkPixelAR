@@ -39,6 +39,13 @@ Credentials carry no provider/downstream secret. LLMGW owns model-provider crede
 
 ## Lifetime and issuance
 
+The local Milestone 1 homelab uses the existing LLMGW Admin API for a named
+API key scoped to one model and one Execution deadline. AR checks the local
+grant and Attempt before delivery, and requests revocation at completion.
+LLMGW enforces its key status, expiry, model and rate limit. Live Run and
+Attempt fence validation at the gateway remains part of governed integration.
+The admin credential stays on trusted control-plane storage.
+
 TTL is at most 15 minutes and also no later than the earliest of Execution deadline, ExecutionGrant/Attempt lease, Run authority expiry, Session policy deadline, or issuer key/policy bound. Deployments should issue shorter tokens for bounded calls. Clock skew is small, configured, and tested; it cannot extend the effective Execution deadline.
 
 Only trusted AR/issuer components may request issuance/rotation after revalidating current grant, Attempt, generation, binding, cancellation, scopes, audience, and deadline. The sandbox receives no refresh token, issuer credential, signing key, OBO/caller token, or token-exchange permission. It cannot self-refresh or exchange one audience into another.

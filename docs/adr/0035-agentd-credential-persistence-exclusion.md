@@ -28,12 +28,20 @@ bootstrap configuration.
 
 ## Limits
 
-This closes the requirement that agentd itself does not copy execution-scoped
-material into persistent state. It does not establish resistance to a hostile
-harness reading its own authority or persisting credentials it receives. No
-Execution credential injection exists yet; its future adapter must use the
-[ephemeral injection contract](../security/execution-credentials.md), extend
-these canary tests, and avoid persistent home/cache paths.
+The local Milestone 1 composition adds one narrow, negotiated exception to
+the initial process environment and checkpoint plumbing above. The Codex
+provider consumes a short-lived LLMGW API key via its fixed environment
+variable. AR sends it only in the authenticated START frame and agentd
+excludes it from subprocess inheritance, diagnostics and the two allowlisted
+checkpoint objects. The closed STOP observation may carry the reaped
+Codex rollout and the single verified Workspace file to trusted AR storage.
+Generic environment, directory and credential export remain unavailable.
+
+Agentd excludes Execution credentials from persistent state. An adapter that
+receives an Execution credential follows the
+[ephemeral injection contract](../security/execution-credentials.md).
+Test checkpoint exclusion with credential canaries and keep adapter home and
+cache paths on disposable storage.
 
 The trusted Phase 6 checkpoint producer still independently validates files,
 mounts, credential exclusions and canary scans before publication. Local lexical

@@ -1,9 +1,10 @@
 # Hosting AR ↔ agentd on the homelab
 
-The optional AR listener and agentd dispatcher are connected by
-[ADR-0042](../adr/0042-agentd-binary-hosting-and-homelab-evidence.md). This is the
-bounded transport path for **already admitted and materialized local Executions**.
-Creating a Session/Execution through a user-facing API remains later work.
+The optional AR listener and agentd dispatcher implement the bounded transport
+path for local Executions. The Milestone 1 worker admits Executions through the
+loopback API and supplies the materialization and command plan.
+[ADR-0042](../adr/0042-agentd-binary-hosting-and-homelab-evidence.md) ·
+[Local Milestone 1 configuration](local-milestone-one.md)
 
 ## Prepare the control plane
 
@@ -16,9 +17,10 @@ Creating a Session/Execution through a user-facing API remains later work.
 3. Configure Kubernetes access using the existing `THINKPIXELAR_KUBERNETES_*`
    variables described in [Agent Sandbox operations](agent-sandbox.md). The host
    uses the verified HTTPS connection; agentd never receives these credentials.
-4. Prepare the binding's approved blueprint, exact single namespace policy and
-   capability-discovery pin from trusted materialization. Persist the local
-   authority/materialization snapshot and publish bootstrap using the existing
+4. Prepare the approved blueprint, exact single namespace policy and
+   capability-discovery pin. For the Milestone 1 lane, configure `Demo` so the
+   worker creates each binding and capability plan. The worker persists the local
+   authority/materialization snapshot and publishes bootstrap using the existing
    [durable coordinator](../adr/0041-agentd-bootstrap-lifecycle-cleanup.md).
    Restarting AR must not register a second snapshot or issue another bootstrap.
 5. Configure the trusted evidence publisher described below. Until fresh evidence
@@ -84,15 +86,17 @@ bootstrap mechanism. Agentd rejects partial/mixed/writable bundles. It loads the
 bundle, connects outbound over mTLS, rotates bootstrap to a session credential,
 and waits for admitted commands. It forwards bounded status/output and heartbeats,
 stops on lost transport and keeps replacement credentials only in memory.
-The current default capture sanitizer suppresses content until an adapter registers
-its schema-aware sanitizer. AR does not yet expose normalized output as Session SSE.
+The Milestone 1 Codex adapter persists approved assistant text as Execution SSE
+and reports the terminal outcome and usage. Default process capture suppresses
+content until an adapter supplies a schema-aware sanitizer.
 
 ## Trusted homelab evidence publication
 
-**The reader is implemented; automated host collection is not.** A trusted operator
-publisher must collect the observations below and atomically publish each receipt.
-Do not hand-fill successful observations, reuse fixtures or periodically re-date
-old measurements. Without that publisher, secure live admission stays unavailable.
+The [local homelab collector](../../test/security/publish-homelab-evidence.py)
+reads the demo's credential-free acquisition records and atomically publishes
+short-lived receipts after the live checks. Secure admission requires a
+running collector and fresh measurements for the exact Pod.
+[Local Milestone 1 configuration](local-milestone-one.md)
 
 The initial reader deliberately supports the qualified `coding-homelab-arm64` lane:
 `kata-qemu-runtime-rs-ar331-bounded`, 1 CPU/512 MiB/128 hard processes, 32 MiB
