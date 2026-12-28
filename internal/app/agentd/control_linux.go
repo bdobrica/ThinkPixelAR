@@ -29,6 +29,7 @@ type commandResult struct {
 	failed bool
 	status ProcessStatus
 	thread control.ThreadStarted
+	export *[]byte
 }
 
 // ProcessControl serializes the process capability and retains a bounded ledger
@@ -48,7 +49,13 @@ func NewProcessControl(c Config) (*ProcessControl, error) {
 	if !slices.Contains(c.Capabilities, control.Capability) {
 		return nil, ErrConfig
 	}
-	p, err := NewProcessesWithCapture(c, nil)
+	var p *Processes
+	var err error
+	if c.Restore == nil {
+		p, err = NewProcessesWithCapture(c, nil)
+	} else {
+		p, err = newProcessesWithDemoResume(c)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -134,6 +141,12 @@ func (p *ProcessControl) execute(ctx context.Context, f *agentdv1.Envelope) comm
 			_, err = p.processes.Restart(ctx, id)
 		} else if c.Kind == agentdv1.Command_INTERRUPT && p.processes.executeTurn {
 			err = p.processes.interruptTurn(ctx, id)
+		} else if c.Kind == agentdv1.Command_STOP && p.processes.demoExport {
+			var data []byte
+			data, err = p.processes.stopWithDemoExport(ctx, id)
+			if err == nil {
+				result.export = &data
+			}
 		} else {
 			err = p.processes.Stop(ctx, id)
 		}
@@ -427,6 +440,17 @@ func (p *ProcessControl) Serve(ctx context.Context, s *grpctransport.Session, b 
 			if !done.result.failed && done.result.thread.ThreadID != "" {
 				raw, _ := json.Marshal(done.result.thread)
 				if err := send(&agentdv1.Envelope{OperationId: done.frame.OperationId, RequestDigest: done.frame.RequestDigest, HarnessHandle: done.frame.HarnessHandle, Body: &agentdv1.Envelope_Observation{Observation: &agentdv1.Observation{Kind: agentdv1.Observation_PROCESS_STATUS, PayloadSchema: control.ThreadCapability, Payload: raw}}}); err != nil {
+					return err
+				}
+			}
+			if !done.result.failed && done.result.export != nil && len(*done.result.export) != 0 {
+				export := &agentdv1.Envelope{OperationId: done.frame.OperationId, RequestDigest: done.frame.RequestDigest,
+					HarnessHandle: done.frame.HarnessHandle, Body: &agentdv1.Envelope_Observation{Observation: &agentdv1.Observation{
+						Kind: agentdv1.Observation_CHECKPOINT_PREPARED, PayloadSchema: control.DemoExportSchema, Payload: *done.result.export}}}
+				err := send(export)
+				clear(*done.result.export)
+				*done.result.export = nil
+				if err != nil {
 					return err
 				}
 			}

@@ -11,10 +11,12 @@ import (
 	"net"
 	"net/url"
 	"path"
+	"regexp"
 	"strconv"
 	"strings"
 
 	agentdv1 "github.com/bdobrica/ThinkPixelAR/api/agentd/v1"
+	"github.com/bdobrica/ThinkPixelAR/internal/adapters/harness/codex"
 	"github.com/bdobrica/ThinkPixelAR/internal/adapters/sandboxtransport/control"
 	"github.com/bdobrica/ThinkPixelAR/internal/adapters/sandboxtransport/protocol"
 	"slices"
@@ -24,6 +26,7 @@ const BootstrapRoot = "/run/thinkpixel/bootstrap"
 const MaxConfigBytes = 64 << 10
 
 var ErrConfig = errors.New("agentd configuration rejected")
+var restoreDigest = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 type HarnessConfig struct {
 	Argv             []string `json:"argv"`
@@ -51,6 +54,14 @@ type Config struct {
 	Harness               HarnessConfig          `json:"harness"`
 	ModelEndpoint         string                 `json:"model_endpoint,omitempty"`
 	ModelCA               string                 `json:"model_ca,omitempty"`
+	DemoExport            bool                   `json:"demo_export,omitempty"`
+	Restore               *RestorePin            `json:"restore,omitempty"`
+}
+
+// RestorePin names no path and carries no vendor content or credential. The
+// supervisor only reads the fixed restore files on the verified state mount.
+type RestorePin struct {
+	ThreadID, RolloutSHA256, WorkspaceDigest string
 }
 
 // DecodeConfig rejects duplicate keys, unknown fields, trailing values, nulls
@@ -90,7 +101,12 @@ func (c Config) Validate() error {
 		if len(c.ModelCA) > 8192 || c.ModelCA != "" && !x509.NewCertPool().AppendCertsFromPEM([]byte(c.ModelCA)) {
 			return ErrConfig
 		}
-	} else if c.ModelCA != "" {
+	} else if c.ModelCA != "" || c.DemoExport || c.Restore != nil {
+		return ErrConfig
+	}
+	if c.Restore != nil && (c.DemoExport || c.Binding == nil || c.Binding.SessionGeneration != 2 || !codex.ValidThreadID(c.Restore.ThreadID) ||
+		!restoreDigest.MatchString(c.Restore.RolloutSHA256) || !restoreDigest.MatchString(strings.TrimPrefix(c.Restore.WorkspaceDigest, "sha256:")) ||
+		!strings.HasPrefix(c.Restore.WorkspaceDigest, "sha256:")) {
 		return ErrConfig
 	}
 	u, err := url.Parse(c.Endpoint)

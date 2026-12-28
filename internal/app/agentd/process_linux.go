@@ -47,6 +47,7 @@ type Processes struct {
 	resumeProbe    bool // Infrastructure-only supervisor; no execution-local provider route.
 	modelEndpoint  string
 	modelCA        string
+	demoExport     bool
 	restoreUsed    bool // One checkpoint import per supervisor; never rewind after work.
 	commandBytes   uint32
 	current        *child
@@ -56,20 +57,22 @@ type Processes struct {
 }
 
 type child struct {
-	owner          *Processes
-	stopRequested  atomic.Bool
-	id             primitives.ID
-	cmd            *exec.Cmd
-	mu             sync.Mutex // Serialize group signals with final reaping (and PID reuse).
-	reaped         bool
-	done           chan struct{}
-	err            error // Published by closing done.
-	capture        *Capture
-	stdout, stderr *captureWriter
-	codex          *codex.Client
-	codexHome      string
-	modelKey       string // Process-local disclosure check, never written to disk.
-	threadID       string // Accessed only under the process operation gate.
+	owner           *Processes
+	stopRequested   atomic.Bool
+	id              primitives.ID
+	cmd             *exec.Cmd
+	mu              sync.Mutex // Serialize group signals with final reaping (and PID reuse).
+	reaped          bool
+	done            chan struct{}
+	err             error // Published by closing done.
+	capture         *Capture
+	stdout, stderr  *captureWriter
+	codex           *codex.Client
+	codexHome       string
+	modelKey        string // Process-local disclosure check, never written to disk.
+	exportRequested atomic.Bool
+	export          []byte // A bounded owned observation, visible after done closes.
+	threadID        string // Accessed only under the process operation gate.
 }
 
 // Status remains available while launch, stop or output draining holds the operation gate.
@@ -100,7 +103,7 @@ func NewProcesses(c Config) (*Processes, error) {
 		return nil, ErrConfig
 	}
 	return &Processes{config: h, codex: isCodex, createThread: createThread, executeTurn: executeTurn,
-		modelEndpoint: c.ModelEndpoint, modelCA: c.ModelCA, commandBytes: c.Limits.CommandBytes}, nil
+		modelEndpoint: c.ModelEndpoint, modelCA: c.ModelCA, demoExport: c.DemoExport, commandBytes: c.Limits.CommandBytes}, nil
 }
 
 // NewProcessesWithCapture opts into bounded, redacted capture. A nil sanitizer
@@ -369,6 +372,9 @@ func (c *child) reap() {
 	waitErr := c.cmd.Wait() // Exit code is not Execution success.
 	c.reaped = true
 	c.mu.Unlock()
+	if c.err == nil && c.exportRequested.Load() {
+		c.export, c.err = c.exportDemoState()
+	}
 	if c.closeCodex() != nil {
 		c.err = ErrProcess
 	}

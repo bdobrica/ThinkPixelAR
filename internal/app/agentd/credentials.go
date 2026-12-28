@@ -69,6 +69,10 @@ func (b *TransportBootstrap) Config() Config {
 	c.Capabilities = slices.Clone(c.Capabilities)
 	c.RequiredCapabilities = slices.Clone(c.RequiredCapabilities)
 	c.Harness.Argv = slices.Clone(c.Harness.Argv)
+	if c.Restore != nil {
+		state := *c.Restore
+		c.Restore = &state
+	}
 	return c
 }
 
