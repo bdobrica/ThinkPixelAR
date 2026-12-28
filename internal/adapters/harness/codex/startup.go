@@ -78,7 +78,7 @@ func (c *Client) Initialize(ctx context.Context) (err error) {
 		return harness.ErrConflict
 	}
 	c.attempted = true
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	stop := context.AfterFunc(ctx, c.Close)
 	defer stop()

@@ -346,7 +346,7 @@ func (h *Host) RunDemoTurn(ctx context.Context, w postgres.DemoExecution, storag
 		Binding: &agentdv1.Binding{TenantId: string(scope.TenantID), SessionId: string(scope.SessionID), ExecutionId: string(scope.ExecutionID),
 			AttemptId: string(scope.AttemptID), SandboxBindingId: string(scope.SandboxID), SessionGeneration: scope.Generation},
 		Protocol: &agentdv1.VersionRange{Major: protocol.Major, MaximumMinor: protocol.Minor}, Limits: protocol.HardLimits(),
-		Harness:      agentd.HarnessConfig{Argv: codex.Command(), WorkingDirectory: "/workspace", StartTimeoutMS: 10000, StopGraceMS: 1000, KillWaitMS: 1000},
+		Harness:      agentd.HarnessConfig{Argv: codex.Command(), WorkingDirectory: "/workspace", StartTimeoutMS: 18000, StopGraceMS: 1000, KillWaitMS: 1000},
 		Capabilities: caps, RequiredCapabilities: caps}
 	if c.Validate() != nil {
 		return result, ErrHost

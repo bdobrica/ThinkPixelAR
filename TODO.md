@@ -1,10 +1,10 @@
 # ThinkPixelAR TODO
 
-**Next on the API path is live Kata qualification for DEMO-003.** The compiled
-service provisions the Workspace and acquires the Execution Sandbox. The local
-gateway test passed two turns in separate Codex processes on the same thread.
-The compiled Kata path still needs a successful authenticated turn and fresh
-compute continuation. [Milestone 1 runbook](docs/operations/local-milestone-one.md)
+**Next on the API path is the first live Kata turn in DEMO-003.** The compiled
+service provisions the Workspace and acquires the Execution Sandbox. The Kata
+guest passed live infrastructure checks, authenticated over mTLS and rotated
+its credential. The local gateway test passed two turns in separate Codex
+processes on the same thread. [Milestone 1 runbook](docs/operations/local-milestone-one.md)
 
 [Demo scenario](PLAN.md#14-delivery-phases-and-exit-gates) · [MVP criteria](PLAN.md#13-mvp-definition) · [Release gates](PLAN.md#18-rc-and-release-promotion-quality-gates)
 
