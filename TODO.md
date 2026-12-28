@@ -29,14 +29,19 @@ recorded 14 input and 4 output tokens. Codex 0.155.0 received `400 invalid_json`
 Separate validation probes confirmed rejection of nested `tools` in a `namespace`
 tool and top-level `client_metadata` on that image.
 
-The updated gateway (`sha256:b7edd9ef9a6f756af64026c8a1115c8769cff2e41b4b14722a53f107a19712a9`)
-parses both fields. The [gateway smoke](docs/operations/codex-compatibility.md#check-the-live-gateway-route)
-with Codex 0.180.0 and `gpt-6-luna` now fails before streaming with `400 invalid_json`
-on the nested field `reasoning.context` (`"all_turns"`). A probe with a nonexistent
-model reached model lookup when that field was omitted; adding it reproduced the
-decode error. Support the field and rerun to verify completion, request ID, and
-usage. Continue local steps with the loopback model. If the gateway requires an
-AG Run, move the AG handoff below ahead of the live turns.
+The next image (`sha256:b7edd9ef9a6f756af64026c8a1115c8769cff2e41b4b14722a53f107a19712a9`)
+parsed both fields. The Codex 0.180.0 request still failed on `reasoning.context`
+(`"all_turns"`), and the local decoder also rejected `additional_tools` input items.
+
+The current image (`sha256:ec9b3b5dca64b29408b90f7916b919b29007948ddf8efd8c872c23a28a2cea6b`)
+accepts both in a synthetic request. The [gateway smoke](docs/operations/codex-compatibility.md#check-the-live-gateway-route)
+with Codex 0.180.0 and `gpt-6-luna` fails before streaming with
+`400 missing_required_parameter` at `input[0].tools[0].description`. Codex sends
+an empty string there for a namespace tool. A probe with a nonexistent model
+reached model lookup with a populated description and reproduced the error with
+an empty description. Accept the Codex request and rerun to verify completion,
+request ID, and usage. Continue local steps with the loopback model. If the
+gateway requires an AG Run, move the AG handoff below ahead of the live turns.
 
 **Build in this order.** Each step closes a gap between existing components.
 Keep the deterministic test as a regression check.
