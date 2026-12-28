@@ -112,6 +112,9 @@ func run(logger *slog.Logger) error {
 		}
 		defer agentd.Close()
 	}
+	if agentd.DemoEnabled() && demo == nil {
+		return errDemoConfig
+	}
 	server, err := httpadapter.NewServer(options)
 	if err != nil {
 		return err
@@ -121,12 +124,16 @@ func run(logger *slog.Logger) error {
 		return err
 	}
 	logger.Info("http server started", "address", listener.Addr().String())
-	done := make(chan error, 3)
+	done := make(chan error, 4)
 	count := 1
 	go func() { done <- server.Serve(ctx, listener) }()
 	if demo != nil {
 		count++
 		go func() { done <- demo.run(ctx) }()
+	}
+	if agentd.DemoEnabled() {
+		count++
+		go func() { done <- demo.runExecutions(ctx, agentd) }()
 	}
 	if agentd != nil {
 		count++

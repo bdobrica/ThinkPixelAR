@@ -25,7 +25,7 @@
       "post": {
         "operationId": "createSession",
         "summary": "Create a durable Session",
-        "description": "Creates a PROVISIONING Session with an immutable operator-approved runtime binding. The current local implementation accepts only an empty source and reserves Workspace/source operation identities; materialization is separate. Authentication and current tenant authorization are required on creation and replay.",
+        "description": "Creates a PROVISIONING Session with an immutable operator-approved runtime binding. The local demo worker accepts an empty source or its one configured immutable artifact and materializes it asynchronously. Authentication and current tenant authorization are required on creation and replay.",
         "tags": [
           "Sessions"
         ],
@@ -245,7 +245,7 @@
       "post": {
         "operationId": "createExecution",
         "summary": "Create a bounded Execution",
-        "description": "Local composition accepts input with no nonempty run_reference and an exact quoted Session state version in If-Match. Admission atomically persists a local grant, QUEUED Execution at version zero, Session generation/current writer, Confidential input, ordered events and materialization intent. Same-key replay returns the original response after current authorization; changed input or precondition conflicts. Keys are scoped to tenant, principal and Session. No compute starts in this request. The current HTTP body limit is 256 KiB including JSON encoding. Authentication and trusted Creator composition are required; the stock executable has neither.",
+        "description": "Local composition accepts input with no nonempty run_reference and an exact quoted Session state version in If-Match. Admission atomically persists a local grant, QUEUED Execution at version zero, Session generation/current writer, Confidential input, ordered events and materialization intent. Same-key replay returns the original response after current authorization; changed input or precondition conflicts. Keys are scoped to tenant, principal and Session. No compute starts in this request. The current HTTP body limit is 256 KiB including JSON encoding. The optional local demo worker dispatches a maximum of 16 KiB of input per Codex turn. Local authentication and the operator's demo configuration are required.",
         "tags": [
           "Executions"
         ],

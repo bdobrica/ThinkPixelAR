@@ -24,6 +24,8 @@ import (
 	"github.com/bdobrica/ThinkPixelAR/internal/config/sessionruntimes"
 	"github.com/bdobrica/ThinkPixelAR/internal/domain/outbox"
 	"github.com/bdobrica/ThinkPixelAR/internal/domain/runtimeevent"
+	authorityport "github.com/bdobrica/ThinkPixelAR/internal/ports/authority"
+	"github.com/bdobrica/ThinkPixelAR/internal/ports/persistence"
 	"github.com/bdobrica/ThinkPixelAR/internal/ports/sandbox"
 	"github.com/bdobrica/ThinkPixelAR/internal/ports/workspace"
 	"github.com/bdobrica/ThinkPixelAR/internal/primitives"
@@ -37,7 +39,8 @@ var errDemoConfig = errors.New("invalid or unqualified local demo configuration"
 type demoConfig struct {
 	Version int
 	kubeworkspace.LocalQualification
-	Artifact *kubeworkspace.InitialArtifact
+	Artifact   *kubeworkspace.InitialArtifact
+	Checkpoint *checkpointConfig
 }
 
 type workspaceScope struct{}
@@ -50,7 +53,9 @@ type demoWorker struct {
 	storage        kubeworkspace.StorageConfig
 	workspaceBytes int64
 	logger         *slog.Logger
+	authority      *local.Authority
 	artifact       *kubeworkspace.InitialArtifact
+	checkpoints    *demoCheckpoints
 }
 
 func openDemo(ctx context.Context, path string, cfg config.Config, store *postgres.Store, db *sql.DB, catalog *sessionruntimes.Catalog, options *httpadapter.Options) (*demoWorker, error) {
@@ -112,6 +117,16 @@ func openDemo(ctx context.Context, path string, cfg config.Config, store *postgr
 		return nil, err
 	}
 	store = store.ActiveTenantOnly()
+	var archive *demoCheckpoints
+	if d.Checkpoint != nil {
+		if d.Artifact == nil {
+			return nil, errDemoConfig
+		}
+		archive, err = openDemoCheckpoints(*d.Checkpoint, db, store)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if d.Artifact != nil {
 		options.Sessions, err = sessions.NewCreator(store, catalog, options.Clock,
 			func(_ context.Context, c sessions.Caller, _ sessions.CreateRequest, _ primitives.ID) error {
@@ -142,7 +157,7 @@ func openDemo(ctx context.Context, path string, cfg config.Config, store *postgr
 		}
 		return nil
 	}
-	options.Executions, err = executions.NewLocalCreator(store, authority, options.Clock, func(ctx context.Context, c executions.Caller, sid primitives.ID, _ executions.CreateRequest) error {
+	options.Executions, err = executions.NewLocalCreator(store, demoAdmission{authority}, options.Clock, func(ctx context.Context, c executions.Caller, sid primitives.ID, _ executions.CreateRequest) error {
 		return readAccess(ctx, c, sid, "")
 	})
 	if err != nil {
@@ -155,7 +170,7 @@ func openDemo(ctx context.Context, path string, cfg config.Config, store *postgr
 	eventAccess := func(ctx context.Context, c sessions.Caller, id primitives.ID, event *runtimeevent.Event) error {
 		if event != nil && event.Classification() == runtimeevent.Confidential {
 			switch event.Type() {
-			case "assistant.message.delta", "assistant.message.completed":
+			case "assistant.message.delta", "assistant.message.completed", "workspace.generation_committed", "checkpoint.committed":
 			default:
 				return eventstream.ErrNotFound
 			}
@@ -196,7 +211,16 @@ func openDemo(ctx context.Context, path string, cfg config.Config, store *postgr
 	if err != nil {
 		return nil, err
 	}
-	return &demoWorker{tenant, owner, store, catalog, creator, storage, profile.Storage.WorkspaceBytes, options.Logger, d.Artifact}, nil
+	return &demoWorker{tenant, owner, store, catalog, creator, storage, profile.Storage.WorkspaceBytes, options.Logger, authority, d.Artifact, archive}, nil
+}
+
+type demoAdmission struct{ *local.Authority }
+
+func (a demoAdmission) AdmitInTransaction(ctx context.Context, r persistence.Repositories, c authorityport.Caller, req authorityport.Request) (authorityport.Grant, error) {
+	if err := postgres.CheckDemoContinuation(ctx, r, req); err != nil {
+		return authorityport.Grant{}, err
+	}
+	return a.Authority.AdmitInTransaction(ctx, r, c, req)
 }
 
 func (w *demoWorker) run(ctx context.Context) error {
