@@ -27,11 +27,16 @@ the deployed gateway (`sha256:62ff8ae5b7e01b6639feab6cc439c619ce70ffdfb07f57416d
 streamed `response.completed`. Gateway request `0f355cee-0454-4d88-881d-b2085269b503`
 recorded 14 input and 4 output tokens. Codex 0.155.0 received `400 invalid_json`.
 Separate validation probes confirmed rejection of nested `tools` in a `namespace`
-tool and top-level `client_metadata`. After the LLMGW fix, use the
-[gateway smoke](docs/operations/codex-compatibility.md#check-the-live-gateway-route)
-with Codex 0.180.0 and `gpt-6-luna`, and check the gateway request ID and usage.
-Continue local steps with the loopback model. If the gateway requires an AG Run,
-move the AG handoff below ahead of the live turns.
+tool and top-level `client_metadata` on that image.
+
+The updated gateway (`sha256:b7edd9ef9a6f756af64026c8a1115c8769cff2e41b4b14722a53f107a19712a9`)
+parses both fields. The [gateway smoke](docs/operations/codex-compatibility.md#check-the-live-gateway-route)
+with Codex 0.180.0 and `gpt-6-luna` now fails before streaming with `400 invalid_json`
+on the nested field `reasoning.context` (`"all_turns"`). A probe with a nonexistent
+model reached model lookup when that field was omitted; adding it reproduced the
+decode error. Support the field and rerun to verify completion, request ID, and
+usage. Continue local steps with the loopback model. If the gateway requires an
+AG Run, move the AG handoff below ahead of the live turns.
 
 **Build in this order.** Each step closes a gap between existing components.
 Keep the deterministic test as a regression check.
