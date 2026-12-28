@@ -40,13 +40,17 @@ func (s *Store) PublishDemoReady(ctx context.Context, msg *outbox.Message, i ses
 			return persistence.ErrConflict
 		}
 		var proven bool
+		kind, ref, root, _, _, err := req.InitialSource()
+		if err != nil {
+			return err
+		}
 		err = repo.(*repositories).tx.QueryRowContext(ctx, `SELECT EXISTS(
 			SELECT 1 FROM workspaces w JOIN workspace_generations g
 			ON g.tenant_id=w.tenant_id AND g.workspace_generation_id=w.current_workspace_generation_id
 			WHERE w.tenant_id=$1 AND w.session_id=$2 AND w.workspace_id=$3
-			AND w.state='READY' AND w.source_type='empty' AND w.create_operation_id=$4
+			AND w.state='READY' AND w.source_type=$7 AND w.source_reference=$8 AND w.create_operation_id=$4
 			AND g.generation=0 AND g.integrity_root=$5 AND w.config_digest=$6)`,
-			msg.TenantID(), i.SessionID, i.WorkspaceID, i.WorkspaceOperationID, workspace.EmptyManifestDigest(), req.ConfigurationDigest).Scan(&proven)
+			msg.TenantID(), i.SessionID, i.WorkspaceID, i.WorkspaceOperationID, root, req.ConfigurationDigest, kind, ref).Scan(&proven)
 		if err != nil || !proven {
 			return persistence.ErrConflict
 		}

@@ -105,8 +105,11 @@ func (s *WorkspaceStorage) Do(ctx context.Context, cmd workspace.Command, work f
 	if cmd.Kind == "create" && state != "PROVISIONING" || cmd.Kind == "delete" && (state != "DELETING" || attachment.Valid) {
 		return workspace.ErrConflict
 	}
-	if cmd.Kind == "initialize" && (source != "empty" || attachment.Valid || (state != "PROVISIONING" && state != "READY")) {
-		return workspace.ErrConflict
+	if cmd.Kind == "initialize" {
+		kind, _, _, _, _, e := cmd.Create.InitialSource()
+		if e != nil || source != kind || attachment.Valid || (state != "PROVISIONING" && state != "READY") {
+			return workspace.ErrConflict
+		}
 	}
 	if err = s.access(ctx, cmd); err != nil {
 		return workspace.ErrUnavailable

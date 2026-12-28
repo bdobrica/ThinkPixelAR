@@ -90,17 +90,26 @@ type ProvisioningIntent struct {
 }
 
 type Creator struct {
-	store   persistence.TransactionManager
-	catalog *sessionruntimes.Catalog
-	clock   clock.Clock
-	access  Access
+	store    persistence.TransactionManager
+	catalog  *sessionruntimes.Catalog
+	clock    clock.Clock
+	access   Access
+	artifact Source
 }
 
-func NewCreator(store persistence.TransactionManager, catalog *sessionruntimes.Catalog, clk clock.Clock, access Access) (*Creator, error) {
-	if store == nil || catalog == nil || clk == nil || access == nil {
+func NewCreator(store persistence.TransactionManager, catalog *sessionruntimes.Catalog, clk clock.Clock, access Access, approvedArtifact ...Source) (*Creator, error) {
+	if store == nil || catalog == nil || clk == nil || access == nil || len(approvedArtifact) > 1 {
 		return nil, ErrUnavailable
 	}
-	return &Creator{store, catalog, clk, access}, nil
+	c := &Creator{store: store, catalog: catalog, clock: clk, access: access}
+	if len(approvedArtifact) == 1 {
+		a := approvedArtifact[0]
+		if a.Kind != "artifact" || !idPattern.MatchString(a.Reference) || !digestPattern.MatchString(a.Digest) {
+			return nil, ErrInvalid
+		}
+		c.artifact = a
+	}
+	return c, nil
 }
 func (c *Creator) Create(ctx context.Context, caller Caller, key string, r CreateRequest) (Result, error) {
 	var result Result
@@ -110,11 +119,11 @@ func (c *Creator) Create(ctx context.Context, caller Caller, key string, r Creat
 	if !keyPattern.MatchString(key) || !idPattern.MatchString(r.RuntimeID) || !idPattern.MatchString(r.ProfileID) {
 		return result, ErrInvalid
 	}
-	// No external source resolver yet: never persist URLs, mutable references or credentials.
-	if r.Source.Kind != "empty" {
+	// The demo may admit one immutable operator-approved artifact identity.
+	if r.Source.Kind != "empty" && (c.artifact.Kind == "" || r.Source != c.artifact) {
 		return result, ErrUnsupported
 	}
-	if r.Source.Reference != "" || r.Source.Digest != "" {
+	if r.Source.Kind == "empty" && (r.Source.Reference != "" || r.Source.Digest != "") {
 		return result, ErrInvalid
 	}
 	raw, _ := json.Marshal(r)

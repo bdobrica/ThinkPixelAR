@@ -30,7 +30,28 @@ type CreateRequest struct {
 	CapacityBytes, StateCapacityBytes   int64
 	AccessMode                          string
 	EncryptionRequired                  bool
+	ArtifactReference                   string `json:",omitempty"`
+	ArtifactDigest                      string `json:",omitempty"`
+	ArtifactBytes                       int64  `json:",omitempty"`
 }
+
+// InitialSource returns the only two initial sources used by the local worker.
+// The artifact is bounded and always materialized at /workspace/context.txt.
+func (r CreateRequest) InitialSource() (kind, reference, root string, files, size int64, err error) {
+	if r.ArtifactReference == "" && r.ArtifactDigest == "" && r.ArtifactBytes == 0 {
+		return "empty", "empty", EmptyManifestDigest(), 0, 0, nil
+	}
+	if len(r.ArtifactReference) > 128 || r.ArtifactReference == "" || len(r.ArtifactDigest) != 71 ||
+		r.ArtifactDigest[:7] != "sha256:" || r.ArtifactBytes <= 0 || r.ArtifactBytes > 64<<10 || r.ArtifactBytes > r.CapacityBytes {
+		return "", "", "", 0, 0, ErrInvalid
+	}
+	if _, e := hex.DecodeString(r.ArtifactDigest[7:]); e != nil {
+		return "", "", "", 0, 0, ErrInvalid
+	}
+	manifest, _ := json.Marshal([]any{map[string]any{"path": "context.txt", "size": r.ArtifactBytes, "sha256": r.ArtifactDigest}})
+	return "artifact", r.ArtifactReference, EvidenceDigest(manifest), 1, r.ArtifactBytes, nil
+}
+
 type Command struct {
 	Kind                  string // create, get, delete, initialize
 	TenantID, WorkspaceID primitives.ID

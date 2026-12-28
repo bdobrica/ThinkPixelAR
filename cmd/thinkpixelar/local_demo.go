@@ -28,8 +28,6 @@ import (
 	"github.com/bdobrica/ThinkPixelAR/internal/ports/workspace"
 	"github.com/bdobrica/ThinkPixelAR/internal/primitives"
 	canonical "github.com/cyberphone/json-canonicalization/go/src/webpki.org/jsoncanonicalizer"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 const demoConfigEnv = "THINKPIXELAR_LOCAL_DEMO_CONFIG_FILE"
@@ -37,8 +35,9 @@ const demoConfigEnv = "THINKPIXELAR_LOCAL_DEMO_CONFIG_FILE"
 var errDemoConfig = errors.New("invalid or unqualified local demo configuration")
 
 type demoConfig struct {
-	Version                                                                    int
-	NamespaceUID, RuntimeClass, RuntimeClassUID, StorageClass, StorageClassUID string
+	Version int
+	kubeworkspace.LocalQualification
+	Artifact *kubeworkspace.InitialArtifact
 }
 
 type workspaceScope struct{}
@@ -51,6 +50,7 @@ type demoWorker struct {
 	storage        kubeworkspace.StorageConfig
 	workspaceBytes int64
 	logger         *slog.Logger
+	artifact       *kubeworkspace.InitialArtifact
 }
 
 func openDemo(ctx context.Context, path string, cfg config.Config, store *postgres.Store, db *sql.DB, catalog *sessionruntimes.Catalog, options *httpadapter.Options) (*demoWorker, error) {
@@ -106,24 +106,24 @@ func openDemo(ctx context.Context, path string, cfg config.Config, store *postgr
 		return nil, err
 	}
 	qualify := func(ctx context.Context) error {
-		ns, e := conn.Client.Resource(schema.GroupVersionResource{Version: "v1", Resource: "namespaces"}).Get(ctx, conn.Namespace, metav1.GetOptions{})
-		if e != nil || string(ns.GetUID()) != d.NamespaceUID || ns.GetDeletionTimestamp() != nil || ns.GetLabels()["pod-security.kubernetes.io/enforce"] != "restricted" {
-			return errDemoConfig
-		}
-		rc, e := conn.Client.Resource(schema.GroupVersionResource{Group: "node.k8s.io", Version: "v1", Resource: "runtimeclasses"}).Get(ctx, d.RuntimeClass, metav1.GetOptions{})
-		if e != nil || string(rc.GetUID()) != d.RuntimeClassUID || rc.Object["handler"] != "kata-qemu-runtime-rs-ar331-bounded" || rc.GetDeletionTimestamp() != nil {
-			return errDemoConfig
-		}
-		sc, e := conn.Client.Resource(schema.GroupVersionResource{Group: "storage.k8s.io", Version: "v1", Resource: "storageclasses"}).Get(ctx, d.StorageClass, metav1.GetOptions{})
-		if e != nil || string(sc.GetUID()) != d.StorageClassUID || sc.Object["provisioner"] != "rancher.io/local-path" || sc.Object["volumeBindingMode"] != "WaitForFirstConsumer" || sc.GetDeletionTimestamp() != nil {
-			return errDemoConfig
-		}
-		return nil
+		return kubeworkspace.VerifyLocalQualification(ctx, conn.Client, conn.Namespace, d.LocalQualification)
 	}
 	if err = qualify(ctx); err != nil {
 		return nil, err
 	}
 	store = store.ActiveTenantOnly()
+	if d.Artifact != nil {
+		options.Sessions, err = sessions.NewCreator(store, catalog, options.Clock,
+			func(_ context.Context, c sessions.Caller, _ sessions.CreateRequest, _ primitives.ID) error {
+				if c.TenantID != tenant {
+					return sessions.ErrForbidden
+				}
+				return nil
+			}, sessions.Source{Kind: "artifact", Reference: d.Artifact.Reference, Digest: d.Artifact.Digest})
+		if err != nil {
+			return nil, err
+		}
+	}
 	authority, err := local.New(local.Config{
 		Mode: "local", Revision: resolution.PolicyDigest, DefaultProfile: profile.Name, Profiles: []string{profile.Name},
 		DefaultDuration: 10 * time.Minute, MaximumDuration: 10 * time.Minute,
@@ -188,7 +188,7 @@ func openDemo(ctx context.Context, path string, cfg config.Config, store *postgr
 	if err != nil {
 		return nil, err
 	}
-	initializer, err := kubeworkspace.NewEmptyInitializer(provider, kubeworkspace.EmptyConfig{Image: spec.Image.Reference, RuntimeClass: d.RuntimeClass, UID: 65532, GID: 65532}, func(ctx context.Context, _ kubeworkspace.EmptyConfig) error { return qualify(ctx) })
+	initializer, err := kubeworkspace.NewEmptyInitializer(provider, kubeworkspace.EmptyConfig{Image: spec.Image.Reference, RuntimeClass: d.RuntimeClass, UID: 65532, GID: 65532, Artifact: d.Artifact}, func(ctx context.Context, _ kubeworkspace.EmptyConfig) error { return qualify(ctx) })
 	if err != nil {
 		return nil, err
 	}
@@ -196,7 +196,7 @@ func openDemo(ctx context.Context, path string, cfg config.Config, store *postgr
 	if err != nil {
 		return nil, err
 	}
-	return &demoWorker{tenant, owner, store, catalog, creator, storage, profile.Storage.WorkspaceBytes, options.Logger}, nil
+	return &demoWorker{tenant, owner, store, catalog, creator, storage, profile.Storage.WorkspaceBytes, options.Logger, d.Artifact}, nil
 }
 
 func (w *demoWorker) run(ctx context.Context) error {
@@ -229,7 +229,7 @@ func (w *demoWorker) run(ctx context.Context) error {
 func (w *demoWorker) provision(ctx context.Context, msg *outbox.Message) error {
 	envelope := msg.Envelope()
 	var i sessions.ProvisioningIntent
-	if envelope.SchemaVersion != "1" || json.Unmarshal(envelope.Payload, &i) != nil || i.Request.Source != (sessions.Source{Kind: "empty"}) {
+	if envelope.SchemaVersion != "1" || json.Unmarshal(envelope.Payload, &i) != nil {
 		return workspace.ErrIntegrity
 	}
 	r, err := w.catalog.Resolve(i.Request.RuntimeID, i.Request.ProfileID)
@@ -248,6 +248,13 @@ func (w *demoWorker) provision(ctx context.Context, msg *outbox.Message) error {
 	req := workspace.CreateRequest{TenantID: msg.TenantID(), SessionID: i.SessionID, WorkspaceID: i.WorkspaceID,
 		Operation: workspace.Operation{ID: i.WorkspaceOperationID}, StorageProfile: w.storage.StorageProfile, ConfigurationDigest: w.storage.ConfigurationDigest,
 		CapacityBytes: w.workspaceBytes, StateCapacityBytes: 16 << 20, AccessMode: "single-writer"}
+	if i.Request.Source != (sessions.Source{Kind: "empty"}) {
+		a := w.artifact
+		if a == nil || i.Request.Source != (sessions.Source{Kind: "artifact", Reference: a.Reference, Digest: a.Digest}) {
+			return workspace.ErrIntegrity
+		}
+		req.ArtifactReference, req.ArtifactDigest, req.ArtifactBytes = a.Reference, a.Digest, a.Bytes
+	}
 	req.Operation.Digest = workspace.CreateDigest(req)
 	ready, err := w.creator.Reconcile(context.WithValue(ctx, workspaceScope{}, req), req)
 	if err != nil {
