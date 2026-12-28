@@ -407,18 +407,23 @@ func (r *outboxRepository) Get(ctx context.Context, id primitives.ID) (*outbox.M
 }
 
 func (r *outboxRepository) ClaimAvailable(ctx context.Context, ownerID primitives.ID, now, leaseExpiresAt time.Time, limit int) ([]*outbox.Message, error) {
+	return r.claimAvailable(ctx, ownerID, now, leaseExpiresAt, limit, nil)
+}
+
+func (r *outboxRepository) claimAvailable(ctx context.Context, ownerID primitives.ID, now, leaseExpiresAt time.Time, limit int, topic *string) ([]*outbox.Message, error) {
 	if _, err := primitives.ParseID(string(ownerID)); err != nil || now.IsZero() || !leaseExpiresAt.After(now) || limit < 1 || limit > 100 {
 		return nil, errors.New("invalid outbox claim request")
 	}
 	rows, err := r.tx.QueryContext(ctx, `WITH candidates AS (
 SELECT tenant_id,message_id FROM outbox_messages
 WHERE tenant_id=$1 AND available_at<=$2 AND (state='PENDING' OR (state='CLAIMED' AND claim_expires_at<=$2))
+AND ($6::text IS NULL OR topic=$6)
 ORDER BY available_at,message_id LIMIT $3 FOR UPDATE SKIP LOCKED
 ), claimed AS (
 UPDATE outbox_messages AS o SET state='CLAIMED',attempts=o.attempts+1,claim_owner_id=$4,claim_fence=o.claim_fence+1,claim_expires_at=$5,updated_at=$2
 FROM candidates AS c WHERE o.tenant_id=c.tenant_id AND o.message_id=c.message_id RETURNING o.*
 )
-SELECT message_id,topic,schema_version,event_id,aggregate_type,aggregate_id,aggregate_version,payload,payload_reference,payload_digest,state,attempts,claim_owner_id,claim_fence,available_at,claim_expires_at,last_error_code,dead_letter_reason_code,dead_letter_detail,created_at,updated_at,delivered_at FROM claimed ORDER BY available_at,message_id`, r.tenantID, now.UTC(), limit, ownerID, leaseExpiresAt.UTC())
+SELECT message_id,topic,schema_version,event_id,aggregate_type,aggregate_id,aggregate_version,payload,payload_reference,payload_digest,state,attempts,claim_owner_id,claim_fence,available_at,claim_expires_at,last_error_code,dead_letter_reason_code,dead_letter_detail,created_at,updated_at,delivered_at FROM claimed ORDER BY available_at,message_id`, r.tenantID, now.UTC(), limit, ownerID, leaseExpiresAt.UTC(), topic)
 	if err != nil {
 		return nil, wrap("claim outbox messages", err)
 	}

@@ -53,6 +53,11 @@ func run(logger *slog.Logger) error {
 		Config: cfg.HTTP, Clock: clock.UTC{}, Logger: logger, Tracer: tracing.Tracer("thinkpixelar/http"),
 		Metrics: telemetry.NewMetrics(), AuthenticateSession: authenticate,
 	}
+	demoPath, demoEnabled := os.LookupEnv(demoConfigEnv)
+	var demo *demoWorker
+	if demoEnabled && cfg.LocalSessions == nil {
+		return errDemoConfig
+	}
 	if cfg.LocalSessions != nil {
 		catalog, err := cfg.LocalSessions.Catalog()
 		if err != nil {
@@ -88,6 +93,12 @@ func run(logger *slog.Logger) error {
 		if err != nil {
 			return err
 		}
+		if demoEnabled {
+			demo, err = openDemo(ctx, demoPath, cfg, store, db, catalog, &options)
+			if err != nil {
+				return err
+			}
+		}
 	}
 	var agentd *agentdhost.Host
 	if path, enabled := os.LookupEnv(agentdhost.ConfigEnvironment); enabled {
@@ -110,9 +121,13 @@ func run(logger *slog.Logger) error {
 		return err
 	}
 	logger.Info("http server started", "address", listener.Addr().String())
-	done := make(chan error, 2)
+	done := make(chan error, 3)
 	count := 1
 	go func() { done <- server.Serve(ctx, listener) }()
+	if demo != nil {
+		count++
+		go func() { done <- demo.run(ctx) }()
+	}
 	if agentd != nil {
 		count++
 		logger.Info("authenticated agentd listener started")

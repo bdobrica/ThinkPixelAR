@@ -45,3 +45,26 @@ done
 
 The `workspace_id` identifies a provisioning reservation. Workspace creation and
 transition to `READY` are the next demo step.
+## DEMO-002 provision and admit an Execution
+
+Extend the local Session service above with
+`THINKPIXELAR_LOCAL_DEMO_CONFIG_FILE`. The operator-owned JSON file contains
+`Version` (1), `NamespaceUID`, `RuntimeClass`, `RuntimeClassUID`,
+`StorageClass` (`local-path`) and `StorageClassUID`. Set
+`THINKPIXELAR_KUBERNETES_NAMESPACE` to an isolated namespace with restricted
+Pod Security and default-deny network policy. Use the bounded Kata runtime
+class `kata-qemu-runtime-rs-ar331-bounded` and an approved ARM64 image pinned
+by digest. In development, set `THINKPIXELAR_KUBERNETES_MODE=development` and
+`THINKPIXELAR_KUBERNETES_KUBECONFIG` to an operator-protected kubeconfig. The
+worker reads the pinned namespace, RuntimeClass and StorageClass, manages its
+own Pods and PVCs, and projects no Kubernetes credential into the initializer.
+
+Create an empty Session and read `GET /v1/sessions/{id}/events/stream` using
+the same loopback bearer credential. Once its Session state is `READY`, submit
+`POST /v1/sessions/{id}/executions` with `{"input":"Reply with exactly TPSMOKE."}`,
+the event's quoted state version as `If-Match`, and an idempotency key of at
+least 16 characters. Repeating the same request returns the original accepted
+Execution. Its current state is visible through `GET /v1/executions/{id}`.
+
+The local-path volumes are node-local storage. Their size requests identify
+the approved allocation and do not provide a filesystem quota or CSI snapshot.

@@ -1,8 +1,7 @@
 # ThinkPixelAR TODO
 
-**Next on the API path is DEMO-002.** The compiled service can create and
-replay a `PROVISIONING` Session. Have the worker materialize its empty Workspace
-and move the Session to `READY` before admitting an Execution.
+**Next on the API path is DEMO-003.** The compiled service can provision a local
+Workspace in Kata, move the Session to `READY`, and admit one Execution on replay.
 
 [Demo scenario](PLAN.md#14-delivery-phases-and-exit-gates) · [MVP criteria](PLAN.md#13-mvp-definition) · [Release gates](PLAN.md#18-rc-and-release-promotion-quality-gates)
 
@@ -35,7 +34,7 @@ credential delivery remain open. Continue local steps with the loopback model.
 Keep the deterministic test as a regression check.
 
 - [x] DEMO-001 **Create a Session.** — completed 2026-12-28. The compiled service returned the same `201` Session on replay, including after restart. PostgreSQL held one `PROVISIONING` Session. Missing and invalid credentials were rejected, and production rejected local authentication at startup. [Reproduce the check](cmd/thinkpixelar/README.md#demo-001-create-and-replay-a-session).
-- [ ] DEMO-002 **Admit one Execution.** Have the worker provision an empty Workspace (WSP-002) and move the Session to `READY`. Submit `POST /v1/sessions/{session_id}/executions` (EXE-001) and replay the request. Expect one Execution and one grant without manual database changes.
+- [x] DEMO-002 **Admit one Execution.** On 2026-12-28 the compiled service materialized both empty Workspace volumes on `k3spi-02`, deleted the Kata initializer, and emitted the Session `READY` event. EXE-001 replay returned the same Execution, with one Execution and one grant in PostgreSQL. [Local configuration](cmd/thinkpixelar/README.md#demo-002-provision-and-admit-an-execution).
 - [ ] DEMO-003 **Run one turn.** Acquire one Kata Sandbox for the current Attempt. Connect the [trusted evidence publisher](docs/operations/agentd-hosting.md) for the demo worker. Dispatch through authenticated, fenced `agentd` without `kubectl exec` or test callbacks. Verify a single Codex turn and no start with stale evidence.
 - [ ] DEMO-004 **Show the result.** Validate CDX-007 and CDX-008 observations against the current Attempt and disclosure policy. Persist allowed events and the terminal outcome. Reconnect with `Last-Event-ID` through EVT-001 and EVT-002. Verify the final result agrees with EXE-003 without dispatching again. Use a small terminal command to show the turn and label the simulated model.
 - [ ] DEMO-005 **Load one review file.** Create a separate Session with one approved [artifact source](docs/contracts/workspace-sources.md). Verify the digest before publishing `/workspace/context.txt`. Run the first review through the same command with read-only Codex. Reject a mismatched artifact.

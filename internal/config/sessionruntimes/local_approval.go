@@ -25,6 +25,28 @@ type LocalApproval struct {
 // Catalog verifies the pinned documents and associates the external approval
 // evidence with this pair. It performs no live compute qualification.
 func (a LocalApproval) Catalog() (*Catalog, error) {
+	profiles, err := a.Registry()
+	if err != nil {
+		return nil, err
+	}
+	approved := Approved{
+		ID: a.RuntimeID, AgentID: a.AgentID, AgentVersionID: a.AgentVersionID,
+		Digest: a.ManifestDigest, Manifest: a.Manifest, PolicyDigest: a.PolicyDigest,
+	}
+	return NewLocal([]Approved{approved}, profiles, func(_ json.RawMessage, p runtimeprofile.Profile) (json.RawMessage, error) {
+		_, _, profileDigest, _, implementationDigest, ok := profiles.Lookup(p.Name)
+		if !ok || profileDigest != a.ProfileDigest {
+			return nil, ErrInvalid
+		}
+		return json.Marshal(map[string]string{
+			"source": "operator-local-session-config", "qualification_digest": a.QualificationDigest,
+			"runtime_digest": a.ManifestDigest, "profile_digest": profileDigest, "implementation_digest": implementationDigest,
+		})
+	})
+}
+
+// Registry resolves the same approved profile for LocalAuthority and the worker.
+func (a LocalApproval) Registry() (*runtimeprofiles.Registry, error) {
 	if !digest.MatchString(a.ProfileDigest) || !digest.MatchString(a.QualificationDigest) {
 		return nil, ErrInvalid
 	}
@@ -46,18 +68,5 @@ func (a LocalApproval) Catalog() (*Catalog, error) {
 	}); err != nil {
 		return nil, ErrInvalid
 	}
-	approved := Approved{
-		ID: a.RuntimeID, AgentID: a.AgentID, AgentVersionID: a.AgentVersionID,
-		Digest: a.ManifestDigest, Manifest: a.Manifest, PolicyDigest: a.PolicyDigest,
-	}
-	return NewLocal([]Approved{approved}, profiles, func(_ json.RawMessage, p runtimeprofile.Profile) (json.RawMessage, error) {
-		_, _, profileDigest, _, implementationDigest, ok := profiles.Lookup(p.Name)
-		if !ok || profileDigest != a.ProfileDigest {
-			return nil, ErrInvalid
-		}
-		return json.Marshal(map[string]string{
-			"source": "operator-local-session-config", "qualification_digest": a.QualificationDigest,
-			"runtime_digest": a.ManifestDigest, "profile_digest": profileDigest, "implementation_digest": implementationDigest,
-		})
-	})
+	return profiles, nil
 }
