@@ -48,6 +48,9 @@ func persistThread(ctx context.Context, tx *sql.Tx, b sandbox.Binding, m AgentdM
 	if err != nil {
 		return ErrAgentdPolicy
 	}
+	if m.Config.Restore != nil && value.ThreadID != m.Config.Restore.ThreadID {
+		return ErrAgentdPolicy
+	}
 	s := b.Request.Scope
 	spec := runtimebinding.HarnessSpecification{AdapterKind: codex.Kind, AdapterVersion: codex.Version, AdapterBuildDigest: m.Config.AdapterDigest, NegotiationDigest: m.HarnessNegotiationDigest, ProtocolName: "app-server", ProtocolVersion: codex.Version, ProcessReference: string(value.ProcessID), VendorSessionReference: value.ThreadID}
 	if _, err := runtimebinding.NewHarness(s.TenantID, primitives.ID(m.HarnessHandle), s.SessionID, s.ExecutionID, s.AttemptID, s.SandboxID, s.Generation, s.AttemptOrdinal, spec, runtimebinding.OperationIdentity{ID: primitives.ID(f.OperationId), RequestDigest: f.RequestDigest}, time.Now()); err != nil {

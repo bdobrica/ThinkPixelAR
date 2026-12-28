@@ -31,6 +31,8 @@ type AgentdMaterialization struct {
 	HarnessHandle                                            string
 	HarnessNegotiationDigest                                 string
 	ExecuteOperationID, ExecuteDigest                        string // Trusted input identity/digest; no prompt content.
+	ModelStartOperationID, ModelStartDigest                  string // START identity and digest only, never the key.
+	DemoStopOperationID                                      string `json:",omitempty"`
 	Deadline, BootstrapDeadline                              time.Time
 }
 
@@ -87,6 +89,18 @@ func (p *AgentdPolicy) validate(ctx context.Context, tx *sql.Tx, b sandbox.Bindi
 			return ErrAgentdPolicy
 		}
 	}
+	if c.ModelEndpoint != "" {
+		if _, err := primitives.ParseID(m.ModelStartOperationID); err != nil || !credentialDigest(m.ModelStartDigest) {
+			return ErrAgentdPolicy
+		}
+	} else if m.ModelStartOperationID != "" || m.ModelStartDigest != "" {
+		return ErrAgentdPolicy
+	}
+	if c.DemoExport {
+		if _, err := primitives.ParseID(m.DemoStopOperationID); err != nil {
+			return ErrAgentdPolicy
+		}
+	}
 	if _, err := primitives.ParseID(m.HarnessHandle); err != nil {
 		return ErrAgentdPolicy
 	}
@@ -98,6 +112,16 @@ func (p *AgentdPolicy) validate(ctx context.Context, tx *sql.Tx, b sandbox.Bindi
 	err := tx.QueryRowContext(ctx, `SELECT authority_mode='LOCAL' AND authority_namespace=$3 AND authority_reference=$4 AND grant_digest=$5 AND created_at<=clock_timestamp() AND deadline>clock_timestamp() AND $6::timestamptz<=deadline FROM executions WHERE tenant_id=$1 AND execution_id=$2`, s.TenantID, s.ExecutionID, p.issuer, m.AuthorityReference, m.GrantDigest, m.Deadline).Scan(&valid)
 	if err != nil || !valid {
 		return ErrAgentdPolicy
+	}
+	if c.ModelEndpoint != "" {
+		err = tx.QueryRowContext(ctx, `SELECT EXISTS(
+			SELECT 1 FROM local_authority_grants g JOIN tenants t USING (tenant_id)
+			WHERE g.tenant_id=$1 AND g.grant_id=$2 AND g.session_id=$3
+			AND g.snapshot_digest=$4 AND g.state='ACTIVE' AND t.status='ACTIVE')`,
+			s.TenantID, m.AuthorityReference, s.SessionID, m.GrantDigest).Scan(&valid)
+		if err != nil || !valid {
+			return ErrAgentdPolicy
+		}
 	}
 	return nil
 }
@@ -248,8 +272,15 @@ func (p *AgentdPolicy) AuthorizeFrame(ctx context.Context, i sandbox.ComputeInte
 					return ErrAgentdPolicy
 				}
 				if f.GetCommand().Kind == agentdv1.Command_START {
-					var exists bool
-					if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM harness_bindings WHERE tenant_id=$1 AND session_id=$2)`, s.TenantID, s.SessionID).Scan(&exists); err != nil || exists {
+					var exists, exact bool
+					thread := ""
+					if m.Config.Restore != nil {
+						thread = m.Config.Restore.ThreadID
+					}
+					if err := tx.QueryRowContext(ctx, `SELECT count(*)>0,
+						EXISTS(SELECT 1 FROM harness_bindings prior WHERE prior.tenant_id=$1 AND prior.session_id=$2
+						AND prior.execution_generation=$3::bigint-1 AND prior.vendor_session_reference=$4)
+						FROM harness_bindings WHERE tenant_id=$1 AND session_id=$2`, s.TenantID, s.SessionID, s.Generation, thread).Scan(&exists, &exact); err != nil || m.Config.Restore == nil && exists || m.Config.Restore != nil && !exact {
 						return ErrAgentdPolicy
 					}
 				}
@@ -272,6 +303,18 @@ func (p *AgentdPolicy) AuthorizeFrame(ctx context.Context, i sandbox.ComputeInte
 				return ErrAgentdPolicy
 			}
 			if f.GetObservation() != nil {
+				if f.GetObservation().PayloadSchema == control.DemoExportSchema {
+					if outcome != "PENDING" {
+						return ErrAgentdPolicy
+					}
+					return nil
+				}
+				if f.GetObservation().PayloadSchema == control.TurnEventSchema {
+					if outcome != "ACKNOWLEDGED" {
+						return ErrAgentdPolicy
+					}
+					return nil
+				}
 				if outcome != "PENDING" && outcome != "ACKNOWLEDGED" {
 					return ErrAgentdPolicy
 				}
@@ -282,7 +325,7 @@ func (p *AgentdPolicy) AuthorizeFrame(ctx context.Context, i sandbox.ComputeInte
 				if ack.MessageId != mid || ack.RequestDigest != digest || ack.AcceptedSequence != sequence || ack.EventCredit != 0 {
 					return ErrAgentdPolicy
 				}
-				if slices.Contains(m.Config.RequiredCapabilities, control.ThreadCapability) && digest == control.Digest(agentdv1.Command_START, agentd.ConfigurationDigest(m.Config), m.HarnessHandle) {
+				if slices.Contains(m.Config.RequiredCapabilities, control.ThreadCapability) && digest == startDigest(m) {
 					var exists bool
 					if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM harness_bindings WHERE tenant_id=$1 AND harness_binding_id=$2 AND start_operation_id=$3 AND start_request_digest=$4)`, s.TenantID, m.HarnessHandle, f.OperationId, digest).Scan(&exists); err != nil || !exists {
 						return ErrAgentdPolicy
@@ -314,6 +357,11 @@ func policyFrame(f *agentdv1.Envelope, m AgentdMaterialization) (string, error) 
 		return "", ErrAgentdPolicy
 	}
 	if f.GetCommand() != nil {
+		cmd := f.GetCommand()
+		if cmd.PayloadSchema == control.ModelCapability && (m.Config.ModelEndpoint == "" || f.OperationId != m.ModelStartOperationID || f.RequestDigest != m.ModelStartDigest) ||
+			cmd.Kind == agentdv1.Command_START && m.Config.ModelEndpoint != "" && cmd.PayloadSchema != control.ModelCapability {
+			return "", ErrAgentdPolicy
+		}
 		if f.GetCommand().Kind == agentdv1.Command_EXECUTE && (!slices.Contains(m.Config.RequiredCapabilities, control.TurnCapability) || f.OperationId != m.ExecuteOperationID || f.RequestDigest != m.ExecuteDigest) {
 			return "", ErrAgentdPolicy
 		}
@@ -324,10 +372,29 @@ func policyFrame(f *agentdv1.Envelope, m AgentdMaterialization) (string, error) 
 		return "AR", nil
 	}
 	if o := f.GetObservation(); o != nil && o.PayloadSchema == control.ThreadCapability {
-		if !slices.Contains(m.Config.RequiredCapabilities, control.ThreadCapability) || f.HarnessHandle != m.HarnessHandle || f.OperationId == "" || f.RequestDigest != control.Digest(agentdv1.Command_START, agentd.ConfigurationDigest(m.Config), m.HarnessHandle) {
+		if !slices.Contains(m.Config.RequiredCapabilities, control.ThreadCapability) || f.HarnessHandle != m.HarnessHandle || f.OperationId == "" || f.RequestDigest != startDigest(m) {
 			return "", ErrAgentdPolicy
 		}
 		if _, err := control.ThreadObservation(f); err != nil {
+			return "", ErrAgentdPolicy
+		}
+		return "AGENTD", nil
+	}
+	if o := f.GetObservation(); o != nil && o.PayloadSchema == control.TurnEventSchema {
+		if m.Config.ModelEndpoint == "" || f.HarnessHandle != m.HarnessHandle || f.OperationId != m.ExecuteOperationID || f.RequestDigest != m.ExecuteDigest {
+			return "", ErrAgentdPolicy
+		}
+		if _, err := control.DecodeTurnEvent(f); err != nil {
+			return "", ErrAgentdPolicy
+		}
+		return "AGENTD", nil
+	}
+	if o := f.GetObservation(); o != nil && o.PayloadSchema == control.DemoExportSchema {
+		if !m.Config.DemoExport || f.HarnessHandle != m.HarnessHandle || f.OperationId != m.DemoStopOperationID ||
+			f.RequestDigest != control.Digest(agentdv1.Command_STOP, agentd.ConfigurationDigest(m.Config), m.HarnessHandle) {
+			return "", ErrAgentdPolicy
+		}
+		if _, err := control.DecodeDemoExport(f); err != nil {
 			return "", ErrAgentdPolicy
 		}
 		return "AGENTD", nil
@@ -382,6 +449,13 @@ func policyFrame(f *agentdv1.Envelope, m AgentdMaterialization) (string, error) 
 		}
 	}
 	return "", ErrAgentdPolicy
+}
+
+func startDigest(m AgentdMaterialization) string {
+	if m.ModelStartDigest != "" {
+		return m.ModelStartDigest
+	}
+	return control.Digest(agentdv1.Command_START, agentd.ConfigurationDigest(m.Config), m.HarnessHandle)
 }
 func policySequence(ctx context.Context, tx *sql.Tx, s sandbox.Scope, f *agentdv1.Envelope, direction string) error {
 	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(f)
