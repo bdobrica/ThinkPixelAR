@@ -61,7 +61,7 @@ func nonnegative(raw json.RawMessage) (uint64, error) {
 
 func (s *eventStream) complete(ctx context.Context, turn map[string]json.RawMessage) (harness.HarnessEvent, error) {
 	var none harness.HarnessEvent
-	if !keys(turn, "id items itemsView status error startedAt completedAt durationMs") {
+	if !keys(turn, "id items itemsView status error startedAt completedAt durationMs clientTurnId rootTurnId") {
 		return none, harness.ErrProtocol
 	}
 	reason := field(turn, "status")

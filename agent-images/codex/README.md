@@ -1,7 +1,7 @@
 # Codex agent image
 
 The root [Dockerfile.codex](../../Dockerfile.codex) packages Codex CLI/App Server
-`0.155.0` with the repository's `thinkpixel-agentd`, Git, Bash, ripgrep and CA
+`0.180.0` with the repository's `thinkpixel-agentd`, Git, Bash, ripgrep and CA
 certificates. It is a separate artifact from the minimal supervisor image.
 The Go compiler and downloaded archives are confined to build stages.
 
@@ -46,6 +46,8 @@ demo path, not release provenance. Prepare a directory containing only these inp
 ```text
 agentd/out/amd64/thinkpixel-agentd
 agentd/out/arm64/thinkpixel-agentd
+agentd/out/amd64/thinkpixel-resume-probe
+agentd/out/arm64/thinkpixel-resume-probe
 codex-amd64/codex.tar.gz
 codex-arm64/codex.tar.gz
 ```
@@ -59,9 +61,11 @@ the verified checkout using the pinned Go toolchain and the same build flags:
 codex_inputs=/absolute/path/to/inputs
 test "$(go env GOVERSION)" = "go$(tr -d '[:space:]' < .go-version)"
 for codex_arch in amd64 arm64; do
-  CGO_ENABLED=0 GOOS=linux GOARCH="$codex_arch" go build \
-    -trimpath -buildvcs=false -ldflags='-s -w' \
-    -o "$codex_inputs/agentd/out/$codex_arch/thinkpixel-agentd" ./cmd/thinkpixel-agentd
+  for codex_command in thinkpixel-agentd thinkpixel-resume-probe; do
+    CGO_ENABLED=0 GOOS=linux GOARCH="$codex_arch" go build \
+      -trimpath -buildvcs=false -ldflags='-s -w' \
+      -o "$codex_inputs/agentd/out/$codex_arch/$codex_command" "./cmd/$codex_command"
+  done
 done
 docker buildx build --platform linux/amd64,linux/arm64 --file Dockerfile.codex \
   --build-context "build=$codex_inputs/agentd" \
@@ -108,7 +112,7 @@ infrastructure enforcement. A container smoke test is not Kata isolation evidenc
 ## Artifact sources and licenses
 
 Codex archives come from the official
-[0.155.0 release](https://github.com/openai/codex/releases/tag/rust-v0.155.0).
+[0.180.0 release](https://github.com/openai/codex/releases/tag/rust-v0.180.0).
 Their SHA-256 pins are the release API's published asset digests. The build checks
 them before extraction; this is integrity checking, not Sigstore verification.
 The release's Apache-2.0 LICENSE and NOTICE are separately checksum-verified and

@@ -2,6 +2,10 @@
 
 Status: Accepted 2026-09-23
 
+The [compatibility policy](../operations/codex-compatibility.md) records the
+current exact pin and its qualification. This ADR records the initial release
+selection and the policy for upgrading it.
+
 ## Decision
 
 Select Codex CLI/App Server `0.155.0`, using the existing installed Linux amd64

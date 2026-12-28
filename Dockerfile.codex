@@ -2,10 +2,10 @@
 # --file Dockerfile.codex --output type=oci,dest=/tmp/thinkpixel-codex.oci.tar .
 ARG TARGETARCH
 FROM scratch AS codex-amd64
-ADD --checksum=sha256:e415cc3adb94ade16e8d44b4dd58a9201cc34b2ee51a5d6eddf2a3a00aecb6c0 https://github.com/openai/codex/releases/download/rust-v0.155.0/codex-x86_64-unknown-linux-musl.tar.gz /codex.tar.gz
+ADD --checksum=sha256:5e71d014a798f154f0bf569f7b3b580b6506ddc3981fadbe8c7947c9bb8ea008 https://github.com/openai/codex/releases/download/rust-v0.180.0/codex-x86_64-unknown-linux-musl.tar.gz /codex.tar.gz
 
 FROM scratch AS codex-arm64
-ADD --checksum=sha256:8b4a9c356916c515f7c93f918a01b8fa1371bcc9758addbfa723b85fbec5694b https://github.com/openai/codex/releases/download/rust-v0.155.0/codex-aarch64-unknown-linux-musl.tar.gz /codex.tar.gz
+ADD --checksum=sha256:4ed8e88d543f90fb5d695303f739f3ec50a515cf1d8cf04f6c24e3d5c9b7409c https://github.com/openai/codex/releases/download/rust-v0.180.0/codex-aarch64-unknown-linux-musl.tar.gz /codex.tar.gz
 
 FROM codex-${TARGETARCH} AS codex-release
 
@@ -29,15 +29,15 @@ ARG TARGETARCH
 COPY --from=codex-release /codex.tar.gz /tmp/codex.tar.gz
 # Recheck even when a verified local archive replaces the download context.
 RUN case "${TARGETARCH}" in \
-      amd64) checksum=e415cc3adb94ade16e8d44b4dd58a9201cc34b2ee51a5d6eddf2a3a00aecb6c0 ;; \
-      arm64) checksum=8b4a9c356916c515f7c93f918a01b8fa1371bcc9758addbfa723b85fbec5694b ;; \
+      amd64) checksum=5e71d014a798f154f0bf569f7b3b580b6506ddc3981fadbe8c7947c9bb8ea008 ;; \
+      arm64) checksum=4ed8e88d543f90fb5d695303f739f3ec50a515cf1d8cf04f6c24e3d5c9b7409c ;; \
       *) echo 'unsupported Codex architecture' >&2; exit 1 ;; \
     esac \
     && echo "$checksum  /tmp/codex.tar.gz" | sha256sum -c - \
     && mkdir -p /out/codex && tar -xzf /tmp/codex.tar.gz -C /out/codex \
     && mv /out/codex/codex-*-unknown-linux-musl /out/codex/codex
-ADD --chmod=0644 --checksum=sha256:d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc https://raw.githubusercontent.com/openai/codex/rust-v0.155.0/LICENSE /out/licenses/codex/LICENSE
-ADD --chmod=0644 --checksum=sha256:9d71575ecfd9a843fc1677b0efb08053c6ba9fd686a0de1a6f5382fd3c220915 https://raw.githubusercontent.com/openai/codex/rust-v0.155.0/NOTICE /out/licenses/codex/NOTICE
+ADD --chmod=0644 --checksum=sha256:d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc https://raw.githubusercontent.com/openai/codex/rust-v0.180.0/LICENSE /out/licenses/codex/LICENSE
+ADD --chmod=0644 --checksum=sha256:9d71575ecfd9a843fc1677b0efb08053c6ba9fd686a0de1a6f5382fd3c220915 https://raw.githubusercontent.com/openai/codex/rust-v0.180.0/NOTICE /out/licenses/codex/NOTICE
 RUN chmod 0755 /out/licenses /out/licenses/codex
 
 FROM alpine:3.23@sha256:85fe1e81d6758c208f3e1eed4338a1997e19d4be002d4dd32d3100c9a8c010a0
@@ -54,7 +54,7 @@ COPY --from=codex-unpack --chmod=0755 /out/codex/codex /usr/local/bin/codex
 COPY --from=codex-unpack /out/licenses /usr/share/licenses
 LABEL org.opencontainers.image.source="https://github.com/bdobrica/ThinkPixelAR" \
       org.opencontainers.image.title="ThinkPixel Codex demo runtime" \
-      org.opencontainers.image.version="codex-0.155.0"
+      org.opencontainers.image.version="codex-0.180.0"
 ENV HOME=/tmp/home SHELL=/bin/bash
 WORKDIR /workspace
 USER 65532:65532

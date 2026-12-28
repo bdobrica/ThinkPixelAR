@@ -1,27 +1,27 @@
 # Codex App Server demo compatibility
 
-The selected baseline is **Codex CLI/App Server 0.155.0**, adapter kind
+The selected baseline is **Codex CLI/App Server 0.180.0**, adapter kind
 `codex-app-server`. Source pins are in
 `internal/adapters/harness/codex/compatibility.go`; decisions are in
 [ADR-0047](../adr/0047-codex-app-server-version-pin.md).
 
 | Component | Pin / support boundary |
 | --- | --- |
-| CLI and bundled App Server | `0.155.0`; exact match only. |
-| Tested executable | `x86_64-unknown-linux-musl`, SHA-256 `660e159a49e823ac8e5986cb238f73158ce4b957d40d9292f8de90862644b501`. Observed local executable fingerprint, not an OCI or publisher-signature claim. |
-| Tested ARM64 executable | `aarch64-unknown-linux-musl`, SHA-256 `98a3ca0f4edf0e6afccf73cba2f129dc71c7992638f94a78a36f34fe01a019d7`; native Kata probes passed in CDX-016. |
-| Stable schema export | 312 JSON files; SHA-256 `5b0fbb54807f53f2286a0aab3428cd6893ef7cdfc0efa0f3151450d70a80ddd6`. Lexically ordered relative path + NUL + original bytes for each `.json` file; no experimental export flag. |
+| CLI and bundled App Server | Exact `0.180.0`. |
+| Linux amd64 executable | `x86_64-unknown-linux-musl`, SHA-256 `046cfe6da4cb02263537141873d63f8a7b457062aabc4a47d99a08c37ccec51b`. |
+| Linux ARM64 executable | `aarch64-unknown-linux-musl`, SHA-256 `d18547f82cd1c96d6610efd397cf313a64da3803bc2ee037fe20002ff65d624e`. |
+| Stable schema export | 335 JSON files, SHA-256 `00a7d1e78871509b605639efc9b52a2d88fff93179cdaa03180399ccb563aa7d`. Hash sorted relative paths, a NUL separator, and original bytes for each `.json` file. |
 | Transport | Child stdio, newline-delimited JSON requests/responses/notifications. No remote listener. |
 | Initialization | `initialize`, `initialized`; `experimentalApi: false`. |
-| Thread creation | `thread/start` and matching `thread/started`; real pinned amd64 execution and PostgreSQL identity persistence checked by CDX-004. |
+| Thread creation | `thread/start` and matching `thread/started`; checked with a real pinned amd64 executable under the supervisor. Earlier PostgreSQL persistence evidence is in CDX-004. |
 | Thread resume | `thread/resume` by exact ID from pre-restored state; local pinned amd64 process replacement preserves conversation context. [Evidence and limits](../evidence/cdx-005-thread-resume.md). |
 | Turn start | `turn/start` maps bounded AR Execution text to the current thread; real pinned amd64 acceptance tested with a loopback model fixture. |
 | Stream normalization | `Client.Events` maps pinned message/tool/process notifications to Confidential harness candidates. Real App Server message streaming checked with local Responses SSE; [scope and limits](../evidence/cdx-007-streamed-events.md). |
 | Completion / usage | Terminal candidates, latest thread usage and trusted result references; real pinned success/failure tested with local model fixtures. [Evidence](../evidence/cdx-008-completion.md). |
 | Interrupt | Pinned `turn/interrupt`, bounded acknowledgement and retained interleaved notifications; real interrupted turn checked. Supervisor keeps bounded stop/reap. [Evidence](../evidence/cdx-009-interrupt.md). |
 | Next implementation surface | Application Session/Execution/event composition, trusted vendor-state restoration and agentd cold resume. |
-| AR compatibility identifier | Exact `0.155.0` for this release/schema snapshot, not an upstream wire SemVer claim. AR adapter-contract/event versions remain separate. |
-| ARM64 / OCI / Kata | CDX-002 built amd64/ARM64 OCI artifacts. [CDX-016](../evidence/cdx-016-kata-codex.md) passed native ARM64 supervisor and driver turn probes in a controller-created Kata guest, with loopback model responses and independent KVM correlation. This is not live gateway or application-hosting qualification. |
+| AR compatibility identifier | Exact `0.180.0` for this release and schema snapshot. AR adapter-contract and event versions remain separate. |
+| ARM64 / OCI / Kata | [CDX-016](../evidence/cdx-016-kata-codex.md) records the historical native ARM64 Kata run on `0.155.0`. Repeat it with the updated image for native 0.180.0 qualification. |
 
 ## Reproduce the scoped check
 
@@ -42,12 +42,26 @@ a cluster. Temporary schema/config/state files are removed by test cleanup; raw
 frames and stderr are not logged. A 30-second overall context bounds the probe.
 Default `make verify` skips this opt-in test when the binary variable is absent.
 
+## Check the live gateway route
+
+From a trusted host with Python 3.11 or later, set `THINKPIXELAR_LLMGW_BASE_URL` to the gateway's HTTPS
+`/v1` endpoint or a loopback SSH tunnel. Inject an approved
+`THINKPIXELAR_LLMGW_API_KEY` scoped to `gpt-6-luna`, then run:
+
+```sh
+THINKPIXELAR_TEST_CODEX_BINARY=/absolute/path/to/codex \
+  python3 scripts/smoke-codex-llmgw.py
+```
+
+The probe checks the executable fingerprint and runs one read-only synthetic
+turn through `POST /v1/responses` with an isolated ephemeral home. It checks
+completion and Codex token usage.
+Correlate the run with the request ID and usage in the gateway's audit records.
+
 ## Upgrade and support policy
 
-Support is for an exact artifact and named test scope. There is no claim that all
-0.x releases, all platforms or arbitrary same-version builds are compatible. The
-pin is a deliberate demo baseline, not a claim that it is the latest release.
-Upgrades are explicit repository changes: obtain the intended upstream artifacts,
+Support is for the exact artifact and the recorded test scope. Upgrades are explicit
+repository changes: obtain the intended upstream artifacts,
 review schema differences for consumed methods/fields, update fingerprints and
 rerun this probe plus the implemented Codex conformance/integration cases. Record
 new OCI/platform digests during packaging. Never silently replace an immutable
@@ -76,9 +90,8 @@ See [thread evidence and limits](../evidence/cdx-004-thread.md).
 A missing capability fails explicitly. Resume/fork/state portability require their
 own evidence, and the
 example `codex/thread-v1` state format is not yet a qualified checkpoint format.
-The Go verification gate does not vulnerability-scan this Rust executable. See
-[CDX-002 image evidence](../evidence/cdx-002-codex-image.md) for actual artifact
-digests, source/notice checks, the local-demo exception and remaining release checks.
+The Go verification gate scans Go dependencies. The Rust executable and image
+release checks are tracked separately. See the [image guide](../../agent-images/codex/README.md).
 
 The [official OpenAI App Server documentation](https://learn.chatgpt.com/docs/app-server)
 describes initialization, stdio and version-specific schema export. This evolving

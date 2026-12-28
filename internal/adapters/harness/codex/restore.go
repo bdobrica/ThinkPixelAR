@@ -71,3 +71,31 @@ func (s RestoreState) RestorePath(cwd string) (string, error) {
 	stamp = stamp.UTC()
 	return "sessions/" + stamp.Format("2006/01/02") + "/rollout-" + stamp.Format("2006-01-02T15-04-05") + "-" + s.ThreadID + ".jsonl", nil
 }
+
+// OfflineProviderConfig gives Codex a placeholder for a rollout's custom
+// provider identifier because the pinned server requires it on resume. The
+// identifier selects only this inert entry. Use this after RestorePath
+// validation and only in an infrastructure probe that cannot send turns.
+func (s RestoreState) OfflineProviderConfig() (string, error) {
+	line, _, _ := bytes.Cut(s.Rollout, []byte{'\n'})
+	row, err := object(line)
+	if err != nil {
+		return "", harness.ErrCheckpoint
+	}
+	meta, err := object(row["payload"])
+	if err != nil {
+		return "", harness.ErrCheckpoint
+	}
+	var provider string
+	if raw := meta["model_provider"]; raw != nil && json.Unmarshal(raw, &provider) != nil {
+		return "", harness.ErrCheckpoint
+	}
+	switch provider {
+	case "", "openai", "amazon-bedrock", "amazon-bedrock-runtime", "gcp", "ollama", "lmstudio":
+		return "", nil // The pinned CLI already registers the built-in providers.
+	}
+	if !itemKey(provider) {
+		return "", harness.ErrCheckpoint
+	}
+	return `model_providers.` + provider + `={name="Offline resume",base_url="http://127.0.0.1:0/v1",wire_api="responses"}`, nil
+}

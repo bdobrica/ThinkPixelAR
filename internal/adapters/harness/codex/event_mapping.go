@@ -261,24 +261,31 @@ func (s *eventStream) normalize(ctx context.Context, raw []byte) (harness.Harnes
 func (s *eventStream) item(_ context.Context, p map[string]json.RawMessage, completed bool) (harness.HarnessEvent, error) {
 	var none harness.HarnessEvent
 	stamp := "startedAtMs"
+	allowed := "threadId turnId item startedAtMs"
 	if completed {
 		stamp = "completedAtMs"
+		// Per-item token telemetry is not the turn usage accounting source.
+		allowed = "threadId turnId item completedAtMs contentTokenCount"
 	}
 	var at int64
-	if !keys(p, "threadId turnId item "+stamp) || string(p[stamp]) == "null" || json.Unmarshal(p[stamp], &at) != nil || at < 0 {
+	if !keys(p, allowed) || string(p[stamp]) == "null" || json.Unmarshal(p[stamp], &at) != nil || at < 0 {
 		return none, harness.ErrProtocol
 	}
 	v, e := object(p["item"])
 	if e != nil || !itemKey(field(v, "id")) {
 		return none, harness.ErrProtocol
 	}
+	// The event envelope already supplies the lifecycle timestamp. The pinned
+	// server also attaches timing metadata to the nested item.
+	delete(v, "startedAtMs")
+	delete(v, "completedAtMs")
 	kind := field(v, "type")
 	var capability harness.HarnessCapability
 	switch kind {
 	case "reasoning", "userMessage", "hookPrompt", "plan", "contextCompaction":
 		return none, nil // Discard before allocating any normalized identity.
 	case "agentMessage":
-		if !keys(v, "id type text phase delivery memoryCitation questions") {
+		if !keys(v, "id type text phase delivery memoryCitation questions fileEnvironment moderation") {
 			return none, harness.ErrProtocol
 		}
 		phase := field(v, "phase")

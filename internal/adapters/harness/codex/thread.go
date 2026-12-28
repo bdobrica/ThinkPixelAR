@@ -49,10 +49,9 @@ func (c *Client) ResumeThread(ctx context.Context, cwd, threadID string) (string
 	return c.openThread(ctx, cwd, threadID, false)
 }
 
-// ResumeThreadForInfrastructure uses the built-in provider while validating
-// conversation continuity without execution-local provider configuration. The
-// caller must prohibit turns and network access and stop this probe process;
-// an admitted Execution restores again with its freshly authorized model route.
+// ResumeThreadForInfrastructure validates conversation continuity in a probe
+// with no usable model credential or route. The caller must prohibit turns and
+// network access and stop the process. An admitted Execution restores separately.
 func (c *Client) ResumeThreadForInfrastructure(ctx context.Context, cwd, threadID string) (string, error) {
 	if !ValidThreadID(threadID) {
 		return "", harness.ErrInvalid
@@ -101,9 +100,6 @@ func (c *Client) openThread(ctx context.Context, cwd, resumeID string, infrastru
 	} else {
 		method = "thread/resume"
 		params["threadId"] = resumeID
-		if infrastructure {
-			params["modelProvider"] = "openai"
-		}
 		// Do not hydrate old messages/reasoning into the protocol response.
 		params["excludeTurns"] = true
 	}

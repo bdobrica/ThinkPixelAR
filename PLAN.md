@@ -1457,7 +1457,7 @@ cases. DEMO-008 replaces it with a live route.
 
 #### Review after sandbox deletion
 
-Use one approved ARM64 Kata profile, the pinned Codex 0.155.0 image, the existing
+Use one approved ARM64 Kata profile, the [pinned Codex image](agent-images/codex/README.md), the existing
 bounded export and a read-only review. Show the operator the two answers and the
 identity changes in one terminal. Use this sample task for the first recording.
 

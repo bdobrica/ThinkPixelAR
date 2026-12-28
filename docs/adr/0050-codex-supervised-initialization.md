@@ -6,7 +6,7 @@ Status: Accepted 2026-09-26
 
 For bootstrap adapter kind `codex-app-server`, agentd selects the compiled Codex
 stdio driver and requires its exact command. Start and Restart acknowledge only
-after the stable `initialize` response matches `thinkpixelar/0.155.0` and the
+after the stable `initialize` response matches `thinkpixelar/<pinned release>` and the
 `initialized` notification is written. Experimental API access is disabled.
 
 This extends ADR-0030's generic process launch with the Codex protocol step
@@ -31,7 +31,7 @@ is introduced.
 ## Scope and evidence
 
 SES-006 adds an explicit trusted constructor for a newly admitted supervisor.
-It imports only one validated, digest-bound Codex 0.155.0 rollout into a fresh
+It imports only one validated, digest-bound rollout from the exact pinned Codex release into a fresh
 home and selects exact `thread/resume` instead of `thread/start`. It does not
 import the previous home, configuration, databases, credentials or process state.
 Missing/incompatible state or failed resume stops the child; there is no creation
@@ -41,12 +41,13 @@ preventing an implicit rewind after accepted work. Existing admission and turn
 fences are unchanged. See [SES-006 evidence](../evidence/ses-006-harness-restoration.md).
 
 SES-005 adds a distinct infrastructure-only probe on quiescent, offline candidate
-compute. It resumes with the built-in provider instead of importing an old
-Execution's custom provider configuration. This probe client rejects every turn
-and rejects changing to ordinary execution mode. The process is stopped after
-semantic validation; an admitted Execution restores separately with its own model
-route. This changes neither the normal `ResumeThread` parameters nor authority
-admission. The candidate's init process reaps adopted descendants between probes.
+compute. Codex 0.180.0 requires the persisted provider identifier on resume. For
+a custom provider, the probe registers that bounded identifier with a fixed
+unusable loopback endpoint and no credential. The probe imports only the rollout
+and refuses every turn and every change to execution mode. It stops after
+semantic validation. An admitted Execution restores separately with its own
+authorized configuration. The candidate's init process reaps adopted descendants
+between probes.
 
 [CDX-003 evidence](../evidence/cdx-003-startup.md) covers the real pinned binary
 through the supervisor and focused failure/replay checks. Thread creation,

@@ -34,7 +34,7 @@ func testOpenThread(t *testing.T, resume bool) {
 	if resume {
 		method = "thread/resume"
 	}
-	thread := `{"id":"` + testThreadID + `","cwd":"/workspace","cliVersion":"0.155.0","ephemeral":false,"status":{"type":"idle"}}`
+	thread := `{"id":"` + testThreadID + `","cwd":"/workspace","cliVersion":"` + Version + `","ephemeral":false,"status":{"type":"idle"}}`
 	response := `{"id":2,"result":{"thread":` + thread + `,"cwd":"/workspace","approvalPolicy":"never","sandbox":{"type":"readOnly","networkAccess":false}}}` + "\n"
 	notification := `{"method":"thread/started","emittedAtMs":1770000000000,"params":{"thread":` + thread + `}}` + "\n"
 	if resume {

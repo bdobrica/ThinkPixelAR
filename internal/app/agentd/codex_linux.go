@@ -55,6 +55,16 @@ func (c *child) prepareCodex() (func(), error) {
 			_ = c.closeCodex()
 			return nil, ErrProcess
 		}
+		if c.owner.resumeProbe {
+			config, err := state.OfflineProviderConfig()
+			if err != nil {
+				_ = c.closeCodex()
+				return nil, err
+			}
+			if config != "" {
+				c.cmd.Args = append(c.cmd.Args, "-c", config)
+			}
+		}
 	}
 	in, input, err := os.Pipe()
 	if err != nil {

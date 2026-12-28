@@ -13,18 +13,18 @@ import (
 )
 
 func TestInitialize(t *testing.T) {
-	good := `{"id":1,"result":{"userAgent":"thinkpixelar/0.155.0 (Linux) test","platformFamily":"unix","platformOs":"linux","codexHome":"private-canary"}}` + "\n"
+	good := `{"id":1,"result":{"userAgent":"thinkpixelar/` + Version + ` (Linux) test","platformFamily":"unix","platformOs":"linux","codexHome":"private-canary"}}` + "\n"
 	for name, tc := range map[string]struct {
 		response string
 		want     error
 	}{
 		"ready":              {good, nil},
-		"version":            {strings.Replace(good, "0.155.0", "0.155.01", 1), harness.ErrIncompatible},
-		"prerelease":         {strings.Replace(good, "0.155.0", "0.155.0-beta", 1), harness.ErrIncompatible},
+		"version":            {strings.Replace(good, Version, "0.155.0", 1), harness.ErrIncompatible},
+		"prerelease":         {strings.Replace(good, Version, Version+"-beta", 1), harness.ErrIncompatible},
 		"wrong client":       {strings.Replace(good, "thinkpixelar/", "other/", 1), harness.ErrIncompatible},
 		"wrong id":           {strings.Replace(good, `"id":1`, `"id":2`, 1), harness.ErrProtocol},
 		"duplicate id":       {strings.Replace(good, `"id":1`, `"id":2,"id":1`, 1), harness.ErrProtocol},
-		"duplicate identity": {`{"id":1,"result":{"userAgent":"bad","userAgent":"thinkpixelar/0.155.0"}}` + "\n", harness.ErrProtocol},
+		"duplicate identity": {`{"id":1,"result":{"userAgent":"bad","userAgent":"thinkpixelar/` + Version + `"}}` + "\n", harness.ErrProtocol},
 		"error":              {`{"id":1,"error":{"message":"secret-canary"}}` + "\n", harness.ErrProtocol},
 		"both":               {strings.Replace(good, `"id":1`, `"id":1,"error":{}`, 1), harness.ErrProtocol},
 		"missing":            {"{\"id\":1,\"result\":{}}\n", harness.ErrProtocol},

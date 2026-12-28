@@ -2,6 +2,7 @@ package codex
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -44,5 +45,25 @@ func TestRestoreState(t *testing.T) {
 				t.Fatal("invalid restore accepted")
 			}
 		})
+	}
+}
+
+func TestOfflineProviderConfig(t *testing.T) {
+	for _, test := range []struct {
+		provider, want string
+		invalid        bool
+	}{
+		{provider: "openai"},
+		{provider: "thinkpixel", want: `model_providers.thinkpixel={name="Offline resume",base_url="http://127.0.0.1:0/v1",wire_api="responses"}`},
+		{provider: `thinkpixel.base_url="https://example.invalid"`, invalid: true},
+	} {
+		rollout, err := json.Marshal(map[string]any{"type": "session_meta", "payload": map[string]string{"model_provider": test.provider}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		config, err := (RestoreState{Rollout: rollout}).OfflineProviderConfig()
+		if (err != nil) != test.invalid || config != test.want {
+			t.Fatalf("provider %q produced config %q, err=%v", test.provider, config, err)
+		}
 	}
 }

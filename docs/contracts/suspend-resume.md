@@ -194,10 +194,11 @@ journal is already committed before these calls. The coordinator permits two
 minutes for materialization and independent readiness, each bounded to one minute.
 Transient readiness unavailability keeps the exact candidate pending.
 
-The infrastructure probe imports no execution-local provider configuration. It
-uses the built-in provider only for no-turn semantic restoration; its client
-rejects forward work and changing to execution mode. A later admitted Execution
-restores separately with its freshly authorized model route. `SandboxBindings`
+The infrastructure probe imports no execution-local provider configuration. If
+the rollout uses a custom provider, the offline probe registers the identifier
+with an unusable loopback endpoint and no credential. Its client rejects forward
+work and changes to execution mode. A later admitted Execution restores
+separately with its freshly authorized model route. `SandboxBindings`
 explicitly claims the exact committed provider/PVC attachment under its current
 Execution/Attempt fence and active local grant. Historical resume replay never
 repeats restoration or this handoff.
@@ -216,7 +217,8 @@ exact runtime/checkpoint compatibility, tenant/Session/thread ownership and
 credential exclusions. The expected SHA-256 comes from validated checkpoint
 metadata. Local checks do not replace CHK-002 or grant Execution authority.
 
-The current pinned lane imports a single Codex 0.155.0 rollout JSONL object,
+The current pinned lane imports a single rollout JSONL object from the exact
+[pinned Codex release](../operations/codex-compatibility.md),
 limited to 16 MiB and 1 MiB per record. It checks digest, complete JSONL records,
 matching session metadata (thread, version and canonical working directory), and
 derives the destination beneath the fresh `CODEX_HOME/sessions` directory.

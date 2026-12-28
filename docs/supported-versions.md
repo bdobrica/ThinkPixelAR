@@ -32,13 +32,21 @@ policy until Go `1.28` is released.
 
 ## Codex demo baseline
 
-Codex CLI/App Server **0.155.0** is `TESTED_LOCAL_PROTOCOL` on the fingerprinted
+Codex CLI/App Server **0.180.0** is `TESTED_LOCAL_PROTOCOL` on the fingerprinted
 Linux amd64 musl executable: isolated stdio initialization, rejection ordering,
-local thread listing, schema export and clean shutdown. See the
-[pin/support policy](operations/codex-compatibility.md) and
-[CDX-001 evidence](evidence/cdx-001-codex-pin.md).
+local thread listing, schema export and clean shutdown. The local suite also ran
+streamed completion, interruption, and thread restoration with a loopback fixture.
+See the [pin/support policy](operations/codex-compatibility.md).
 
-CDX-002 adds `TESTED_LOCAL_IMAGE`: the combined amd64/ARM64 OCI index
+The 0.180.0 local amd64/ARM64 OCI build produced index
+`sha256:53339f9f543f943f8d509129ce407fc8ccff918b5ae74ce72b1fc3fcb9d9ee18`.
+The amd64 image passed the protocol, coding tools, and supervisor smoke checks.
+The ARM64 executable passed the fingerprint, schema, and stdio check on the
+homelab node outside Kata.
+The `gpt-6-luna` gateway smoke passed against a loopback Responses fixture.
+Live gateway and Kata qualification for this release are pending.
+
+For the earlier 0.155.0 pin, CDX-002 recorded the combined amd64/ARM64 OCI index
 `sha256:184827fafb52373e4aec2002ae3a37c2ad3a7dc69388fb9e744549a73b769739`.
 The amd64 image passed the pinned protocol, coding-tool and supervisor smoke tests;
 ARM64 has build and emulated startup evidence only. The runtime base is Alpine
@@ -46,7 +54,6 @@ ARM64 has build and emulated startup evidence only. The runtime base is Alpine
 `sha256:85fe1e81d6758c208f3e1eed4338a1997e19d4be002d4dd32d3100c9a8c010a0`.
 See the [image evidence](evidence/cdx-002-codex-image.md) and
 [local-demo license exception](evidence/cdx-002-local-demo-license-exception.md).
-Model turns, native ARM64/Kata execution and release qualification remain separate.
 
 ## Meaning of support
 
