@@ -22,26 +22,14 @@ database and a fresh scratch slot. Run `sh test/e2e/standalone/run.sh`. Expect
 `E2E-001 LIVE PASS`, `E2E-002 LIVE PASS` and `E2E-003 LIVE PASS`. Use the [continuity evidence](docs/evidence/e2e-002-continuity.md)
 to explain what survived replacement. The test drives the lifecycle, writes the file and simulates the model.
 
-**Check LLM-001 in parallel.** On 2026-12-28, a direct `gpt-4o-mini` request to
-the deployed gateway (`sha256:62ff8ae5b7e01b6639feab6cc439c619ce70ffdfb07f57416d9f6ad05826b747`)
-streamed `response.completed`. Gateway request `0f355cee-0454-4d88-881d-b2085269b503`
-recorded 14 input and 4 output tokens. Codex 0.155.0 received `400 invalid_json`.
-Separate validation probes confirmed rejection of nested `tools` in a `namespace`
-tool and top-level `client_metadata` on that image.
-
-The next image (`sha256:b7edd9ef9a6f756af64026c8a1115c8769cff2e41b4b14722a53f107a19712a9`)
-parsed both fields. The Codex 0.180.0 request still failed on `reasoning.context`
-(`"all_turns"`), and the local decoder also rejected `additional_tools` input items.
-
-The current image (`sha256:ec9b3b5dca64b29408b90f7916b919b29007948ddf8efd8c872c23a28a2cea6b`)
-accepts both in a synthetic request. The [gateway smoke](docs/operations/codex-compatibility.md#check-the-live-gateway-route)
-with Codex 0.180.0 and `gpt-6-luna` fails before streaming with
-`400 missing_required_parameter` at `input[0].tools[0].description`. Codex sends
-an empty string there for a namespace tool. A probe with a nonexistent model
-reached model lookup with a populated description and reproduced the error with
-an empty description. Accept the Codex request and rerun to verify completion,
-request ID, and usage. Continue local steps with the loopback model. If the
-gateway requires an AG Run, move the AG handoff below ahead of the live turns.
+**LLM-001 trusted-host wire check passed.** On 2026-12-28, Codex 0.180.0 completed
+one streamed `gpt-6-luna` turn through gateway image
+`sha256:6b01f858fad0bea1d67da74b5bbab64fd2c7ffd4e33735288e89971c9bd7ae56`.
+Gateway request `9a54325e-4cad-4b90-9c6f-bb098181997e` recorded `200`, 8,475 input
+tokens, and 7 output tokens, matching Codex. The smoke used the development key
+over an SSH tunnel. Runtime endpoint configuration and Execution-scoped
+credential delivery remain open. Continue local steps with the loopback model.
+[Reproduce the gateway smoke](docs/operations/codex-compatibility.md#check-the-live-gateway-route).
 
 **Build in this order.** Each step closes a gap between existing components.
 Keep the deterministic test as a regression check.

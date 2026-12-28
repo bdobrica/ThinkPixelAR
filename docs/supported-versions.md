@@ -43,8 +43,9 @@ The 0.180.0 local amd64/ARM64 OCI build produced index
 The amd64 image passed the protocol, coding tools, and supervisor smoke checks.
 The ARM64 executable passed the fingerprint, schema, and stdio check on the
 homelab node outside Kata.
-The `gpt-6-luna` gateway smoke passed against a loopback Responses fixture.
-Live gateway and Kata qualification for this release are pending.
+The `gpt-6-luna` smoke passed through a live gateway from a trusted host.
+Verification of live gateway calls from Kata remains pending.
+See the [deployed gateway check](../TODO.md#demo-b--compute-dies-session-survives).
 
 For the earlier 0.155.0 pin, CDX-002 recorded the combined amd64/ARM64 OCI index
 `sha256:184827fafb52373e4aec2002ae3a37c2ad3a7dc69388fb9e744549a73b769739`.
