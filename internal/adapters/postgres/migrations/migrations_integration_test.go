@@ -50,8 +50,8 @@ func TestUpFromEmptyPostgreSQL(t *testing.T) {
 	wantTables := []string{
 		"agentd_admission", "agentd_bootstrap_delivery", "agentd_commands", "agentd_credential_state", "agentd_credentials", "agentd_frame_sequences", "attempts", "checkpoints", "cleanup_intents", "execution_inputs", "execution_signals", "executions", "harness_bindings",
 		"idempotency_records", "local_authority_grants", "outbox_messages", "reconciliation_work", "runtime_event_streams",
-		"runtime_events", "runtime_profile_resolution_snapshots", "sandbox_binding_requests", "sandbox_bindings", "sandbox_operations", "schema_migrations",
-		"sessions", "tenants", "workspace_checkpoint_operations", "workspace_generations", "workspace_storage_operations", "workspaces",
+		"runtime_events", "runtime_profile_resolution_snapshots", "sandbox_binding_requests", "sandbox_bindings", "sandbox_operations", "sandbox_replacements", "schema_migrations",
+		"session_resume_operations", "session_suspend_operations", "sessions", "tenants", "workspace_checkpoint_operations", "workspace_generations", "workspace_storage_operations", "workspaces",
 	}
 	assertTableNames(t, ctx, db, wantTables)
 	firstLedger := readLedger(t, ctx, db)

@@ -85,3 +85,11 @@ retained PVCs and scratch capacity using their normal storage lifecycle.
 This command is the bounded standalone resume entrypoint. General HTTP lifecycle
 wiring, arbitrary repository exports, AG/gateway credential integration and
 recovery of running or ambiguous work remain separate tasks.
+
+For the local gateway demo, `Handoff: true` accepts the approved
+`thinkpixel-only` profile and uses the restored PVC sizes from that lane.
+The probe itself still runs under deny-all networking. The command verifies
+probe Sandbox and Pod deletion and preserves the restored claims before a
+new Execution can use them. `ScratchRoot` selects the worker's independently
+verified directory of bounded local scratch volumes.
+[Milestone 1 runbook](../../docs/operations/local-milestone-one.md)

@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/bdobrica/ThinkPixelAR/internal/adapters/postgres"
@@ -56,6 +57,7 @@ func Open(db *sql.DB, path string) (*sessions.Resumer, *Bundle, error) {
 		return nil, nil, err
 	}
 	worker, err := sessions.NewResumer(m.store, m)
+	b.retire = m.store.RetireResumeProbe
 	return worker, b, err
 }
 func (b *Bundle) Request() sessions.ResumeRequest { return b.config.Request }
@@ -171,6 +173,9 @@ func Run(ctx context.Context, db *sql.DB, path string, cleanup bool) (sessions.R
 			err = worker.Cleanup(ctx, request.Caller.TenantID, request.OperationID)
 		} else {
 			result, err = worker.Resume(ctx, request)
+			if err == nil && b.config.Handoff && (result.State == "READY" || result.State == "IDLE") {
+				err = b.retire(ctx, request, b.retireProbe)
+			}
 		}
 		if err == nil {
 			return result, nil
@@ -184,4 +189,59 @@ func Run(ctx context.Context, db *sql.DB, path string, cleanup bool) (sessions.R
 		case <-time.After(time.Second):
 		}
 	}
+}
+
+// retireProbe releases only the UID recorded by the already committed probe.
+// The restored, UID-pinned claims remain for the later admitted Execution.
+func (b *Bundle) retireProbe(ctx context.Context, i sessions.ResumeIntent, o sessions.ResumeObservation) error {
+	if err := b.namespace(ctx); err != nil {
+		return err
+	}
+	name := candidateName(i)
+	prefix := b.config.Namespace + "/" + name + "/"
+	if !strings.HasPrefix(o.SandboxReference, prefix) {
+		return workspace.ErrIntegrity
+	}
+	pinned := strings.TrimPrefix(o.SandboxReference, prefix)
+	if pinned == "" || strings.Contains(pinned, "/") {
+		return workspace.ErrIntegrity
+	}
+	sb, err := b.get(ctx, "sandbox", name)
+	if err != nil {
+		return err
+	}
+	if sb != nil {
+		if !owned(sb, i) || uid(sb) != pinned {
+			return workspace.ErrIntegrity
+		}
+		if metadata(sb)["deletionTimestamp"] == nil {
+			raw, _ := json.Marshal(map[string]any{"apiVersion": "v1", "kind": "DeleteOptions",
+				"preconditions": map[string]string{"uid": pinned}, "propagationPolicy": "Foreground"})
+			if _, err = b.command(ctx, raw, "delete", "--raw", "/apis/agents.x-k8s.io/v1beta1/namespaces/"+b.config.Namespace+"/sandboxes/"+name, "-f", "-"); err != nil {
+				return err
+			}
+		}
+		return workspace.ErrUnavailable
+	}
+	pod, err := b.get(ctx, "pod", name)
+	if err != nil {
+		return err
+	}
+	if pod != nil {
+		return workspace.ErrUnavailable
+	}
+	parts := strings.Split(o.AttachmentReference, "/")
+	if len(parts) != 4 || parts[0] != b.config.Namespace || parts[3] != string(i.AttachmentID) {
+		return workspace.ErrIntegrity
+	}
+	for idx, suffix := range []string{"workspace", "state"} {
+		claim, err := b.get(ctx, "pvc", name+"-"+suffix)
+		if err != nil {
+			return err
+		}
+		if uid(claim) != parts[idx+1] || !owned(claim, i) || metadata(claim)["deletionTimestamp"] != nil {
+			return workspace.ErrIntegrity
+		}
+	}
+	return nil
 }

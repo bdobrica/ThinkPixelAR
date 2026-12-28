@@ -43,6 +43,8 @@ type Config struct {
 	Directory                           string
 	SSH, Namespace, NamespaceUID, Image string
 	ProofScript, ProofScriptDigest      string
+	Handoff                             bool
+	ScratchRoot                         string
 }
 
 type manifest struct {
@@ -55,6 +57,7 @@ type Bundle struct {
 	config   Config
 	path     string
 	manifest manifest
+	retire   func(context.Context, sessions.ResumeRequest, func(context.Context, sessions.ResumeIntent, sessions.ResumeObservation) error) error
 }
 
 func ReadFile(path string, limit int64) ([]byte, error) {
@@ -97,8 +100,11 @@ func Load(path string) (*Bundle, error) {
 			Reference string `json:"reference"`
 		} `json:"image"`
 	}
-	if json.Unmarshal(c.Binding.RuntimeSpec, &spec) != nil || spec.Image.Reference != c.Image || c.Binding.RuntimeSpecDigest != sandbox.Digest(c.Binding.RuntimeSpec) || c.Binding.RuntimeProfileDigest != "sha256:4b83749db369501e78e94290609add6a25e8f0ee5999aa10729b448759922a0a" || sandbox.Digest(c.Binding.RuntimeProfileSnapshot) != c.Binding.RuntimeProfileDigest {
+	if json.Unmarshal(c.Binding.RuntimeSpec, &spec) != nil || spec.Image.Reference != c.Image || c.Binding.RuntimeSpecDigest != sandbox.Digest(c.Binding.RuntimeSpec) || !qualifiedProfile(c) {
 		return nil, workspace.ErrIntegrity
+	}
+	if c.ScratchRoot != "" && (!c.Handoff || !regexp.MustCompile(`^(/[A-Za-z0-9_-]+)+$`).MatchString(c.ScratchRoot)) {
+		return nil, workspace.ErrInvalid
 	}
 	b := &Bundle{config: c, path: path}
 	if json.Unmarshal(c.Manifest, &b.manifest) != nil || b.manifest.Runtime.AdapterVersion != codex.Version || b.manifest.Runtime.AdapterBuild != codex.LinuxARM64SHA256 || b.manifest.Runtime.SpecDigest != checkpoints.Digest(c.Binding.RuntimeSpecDigest) || b.manifest.Runtime.ProfileDigest != checkpoints.Digest(c.Binding.RuntimeProfileDigest) || len(b.manifest.Vendors) != 2 {
@@ -117,6 +123,33 @@ func Load(path string) (*Bundle, error) {
 		}
 	}
 	return b, nil
+}
+
+func qualifiedProfile(c Config) bool {
+	const offline = "sha256:4b83749db369501e78e94290609add6a25e8f0ee5999aa10729b448759922a0a"
+	if sandbox.Digest(c.Binding.RuntimeProfileSnapshot) != c.Binding.RuntimeProfileDigest {
+		return false
+	}
+	if !c.Handoff {
+		return c.Binding.RuntimeProfileDigest == offline
+	}
+	// The probe remains offline. Its resource, security, and storage envelope
+	// must be exactly the qualified one, with only the next Execution's network
+	// profile selecting ThinkPixel connectivity.
+	var p map[string]any
+	if json.Unmarshal(c.Binding.RuntimeProfileSnapshot, &p) != nil {
+		return false
+	}
+	network, ok := p["network"].(map[string]any)
+	implementation, valid := p["implementation"].(map[string]any)
+	if !ok || !valid || network["profile"] != "thinkpixel-only" || implementation["network_policy_ref"] != "homelab-llmgw-v1" {
+		return false
+	}
+	network["profile"] = "none"
+	implementation["network_policy_ref"] = "homelab-offline-v1"
+	data, _ := json.Marshal(p)
+	raw, err := canonical.Transform(data)
+	return err == nil && sandbox.Digest(raw) == offline
 }
 
 func (b *Bundle) current() error {

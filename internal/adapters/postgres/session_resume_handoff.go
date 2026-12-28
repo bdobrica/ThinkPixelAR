@@ -21,7 +21,8 @@ import (
 func resumeHandoff(ctx context.Context, tx *sql.Tx, r sandbox.AcquireRequest) (string, error) {
 	var raw, proof []byte
 	var digest, state string
-	err := tx.QueryRowContext(ctx, `SELECT intent,intent_digest,state,observation FROM session_resume_operations WHERE tenant_id=$1 AND sandbox_id=$2 FOR UPDATE`, r.Scope.TenantID, r.Scope.SandboxID).Scan(&raw, &digest, &state, &proof)
+	var retired bool
+	err := tx.QueryRowContext(ctx, `SELECT intent,intent_digest,state,observation,compute_retired_at IS NOT NULL FROM session_resume_operations WHERE tenant_id=$1 AND sandbox_id=$2 FOR UPDATE`, r.Scope.TenantID, r.Scope.SandboxID).Scan(&raw, &digest, &state, &proof, &retired)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -30,7 +31,7 @@ func resumeHandoff(ctx context.Context, tx *sql.Tx, r sandbox.AcquireRequest) (s
 	}
 	var i sessions.ResumeIntent
 	var o sessions.ResumeObservation
-	if json.Unmarshal(raw, &i) != nil || i.Digest() != digest || json.Unmarshal(proof, &o) != nil || o.Validate() != nil || state != i.TargetState || i.Request.SessionID != r.Scope.SessionID || uint64(i.ExecutionGeneration+1) != r.Scope.Generation {
+	if retired || json.Unmarshal(raw, &i) != nil || i.Digest() != digest || json.Unmarshal(proof, &o) != nil || o.Validate() != nil || state != i.TargetState || i.Request.SessionID != r.Scope.SessionID || uint64(i.ExecutionGeneration+1) != r.Scope.Generation {
 		return "", sandbox.ErrConflict
 	}
 	// The supported concrete export lane records exact PVC UIDs in the attachment

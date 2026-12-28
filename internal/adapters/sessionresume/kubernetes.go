@@ -177,7 +177,14 @@ func (b *Bundle) allocate(ctx context.Context, i sessions.ResumeIntent) error {
 		return map[string]any{"name": n, "namespace": b.config.Namespace, "annotations": map[string]string{"thinkpixel.io/resume-intent": i.Digest()}}
 	}
 	for _, suffix := range []string{"workspace", "state"} {
-		v := map[string]any{"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": meta(name + "-" + suffix), "spec": map[string]any{"storageClassName": "local-path", "accessModes": []string{"ReadWriteOnce"}, "resources": map[string]any{"requests": map[string]string{"storage": "256Mi"}}}}
+		size := "256Mi"
+		if b.config.Handoff {
+			size = "1Gi"
+			if suffix == "state" {
+				size = "16Mi"
+			}
+		}
+		v := map[string]any{"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": meta(name + "-" + suffix), "spec": map[string]any{"storageClassName": "local-path", "accessModes": []string{"ReadWriteOnce"}, "resources": map[string]any{"requests": map[string]string{"storage": size}}}}
 		if err := b.ensure(ctx, "pvc", v, i); err != nil {
 			return err
 		}
@@ -297,7 +304,11 @@ func (b *Bundle) scratch(ctx context.Context, i sessions.ResumeIntent, podUID st
 	size, _ := ps["capacity"].(map[string]any)
 	local, _ := ps["local"].(map[string]any)
 	path, _ := local["path"].(string)
-	if uid(pv) == "" || ref["uid"] != uid(claim) || size["storage"] != "32Mi" || ps["storageClassName"] != "ar-bounded-scratch-v1" || !strings.HasPrefix(path, "/mnt/ssd/thinkpixelar-scratch/ar-scratch-") || filepath.Clean(path) != path {
+	root := b.config.ScratchRoot
+	if root == "" {
+		root = "/mnt/ssd/thinkpixelar-scratch"
+	}
+	if uid(pv) == "" || ref["uid"] != uid(claim) || size["storage"] != "32Mi" || ps["storageClassName"] != "ar-bounded-scratch-v1" || filepath.Dir(path) != root || !strings.HasPrefix(filepath.Base(path), "ar-scratch-") || filepath.Clean(path) != path {
 		return "", "", workspace.ErrIntegrity
 	}
 	// Inspect the actual host filesystem, independently of the guest and its

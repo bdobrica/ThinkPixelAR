@@ -53,6 +53,45 @@ func resumeStore(t *testing.T, db *sql.DB, v *checkpoint.RestoreValidator) *post
 	return s
 }
 
+func TestSessionResumeProbeRetirement(t *testing.T) {
+	db, r, validator, _ := resumeFixture(t, false)
+	s := resumeStore(t, db, validator)
+	ctx := t.Context()
+	i, _, err := s.Prepare(ctx, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := app.ResumeObservation{SandboxReference: "fixture/new/" + string(i.SandboxID),
+		AttachmentReference: string(i.AttachmentID), EvidenceDigest: testDigest('d')}
+	if _, err = s.Complete(ctx, r, o); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	remove := func(_ context.Context, got app.ResumeIntent, seen app.ResumeObservation) error {
+		calls++
+		if got.Digest() != i.Digest() || seen != o {
+			t.Fatal("provider received a different candidate")
+		}
+		if calls == 1 {
+			return workspace.ErrUnavailable
+		}
+		return nil
+	}
+	if err = s.RetireResumeProbe(ctx, r, remove); !errors.Is(err, workspace.ErrUnavailable) {
+		t.Fatal("uncertain absence must remain pending", err)
+	}
+	if err = s.RetireResumeProbe(ctx, r, remove); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.RetireResumeProbe(ctx, r, remove); err != nil || calls != 2 {
+		t.Fatal("retirement replay dispatched again", err)
+	}
+	if _, err = db.ExecContext(ctx, `UPDATE session_resume_operations SET compute_retired_at=clock_timestamp()
+		WHERE tenant_id=$1 AND operation_id=$2`, r.Caller.TenantID, r.OperationID); err == nil {
+		t.Fatal("confirmed retirement changed")
+	}
+}
+
 // This is a provider fixture, not evidence of CSI/harness/credential restoration.
 // It models creation-before-response-loss and exact idempotent resource discovery.
 type resumeProvider struct {
