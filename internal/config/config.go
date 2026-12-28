@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/bdobrica/ThinkPixelAR/internal/config/sessionruntimes"
 )
 
 const (
@@ -94,10 +96,11 @@ func redactedValue(value string) string {
 
 // Config is the process-level configuration owned by ThinkPixelAR.
 type Config struct {
-	Environment    Environment          `json:"environment"`
-	HTTP           HTTPConfig           `json:"http"`
-	Database       DatabaseConfig       `json:"database"`
-	Authentication AuthenticationConfig `json:"authentication"`
+	Environment    Environment                    `json:"environment"`
+	HTTP           HTTPConfig                     `json:"http"`
+	Database       DatabaseConfig                 `json:"database"`
+	Authentication AuthenticationConfig           `json:"authentication"`
+	LocalSessions  *sessionruntimes.LocalApproval `json:"local_sessions,omitempty"`
 }
 
 type HTTPConfig struct {
@@ -224,6 +227,9 @@ func (c Config) Validate() error {
 	}
 	if err := c.validateAuthentication(); err != nil {
 		return err
+	}
+	if c.LocalSessions != nil && (c.Authentication.Mode != AuthenticationLocal || !c.Database.URL.IsSet()) {
+		return errors.New("local_sessions requires local authentication and a database URL")
 	}
 
 	host, port, err := net.SplitHostPort(c.HTTP.ListenAddress)

@@ -1,8 +1,8 @@
 # ThinkPixelAR TODO
 
-**Start with API-002 and DEMO-001.** Create one Session through the compiled
-service, then replay the request. This first check needs PostgreSQL and an
-approved local configuration. It can run without Kata, a model or AG.
+**Next on the API path is DEMO-002.** The compiled service can create and
+replay a `PROVISIONING` Session. Have the worker materialize its empty Workspace
+and move the Session to `READY` before admitting an Execution.
 
 [Demo scenario](PLAN.md#14-delivery-phases-and-exit-gates) · [MVP criteria](PLAN.md#13-mvp-definition) · [Release gates](PLAN.md#18-rc-and-release-promotion-quality-gates)
 
@@ -31,7 +31,7 @@ gateway requires an AG Run, move the AG handoff below ahead of the live turns.
 **Build in this order.** Each step closes a gap between existing components.
 Keep the deterministic test as a regression check.
 
-- [ ] DEMO-001 **Create a Session.** Wire API-002 and SES-001 into [thinkpixelar](cmd/thinkpixelar/main.go) on loopback. With explicit local authentication, repeat `POST /v1/sessions` as the same caller with the same body and idempotency key. Verify one Session in `PROVISIONING`. Reject unauthenticated requests and prevent local authentication in production.
+- [x] DEMO-001 **Create a Session.** — completed 2026-12-28. The compiled service returned the same `201` Session on replay, including after restart. PostgreSQL held one `PROVISIONING` Session. Missing and invalid credentials were rejected, and production rejected local authentication at startup. [Reproduce the check](cmd/thinkpixelar/README.md#demo-001-create-and-replay-a-session).
 - [ ] DEMO-002 **Admit one Execution.** Have the worker provision an empty Workspace (WSP-002) and move the Session to `READY`. Submit `POST /v1/sessions/{session_id}/executions` (EXE-001) and replay the request. Expect one Execution and one grant without manual database changes.
 - [ ] DEMO-003 **Run one turn.** Acquire one Kata Sandbox for the current Attempt. Connect the [trusted evidence publisher](docs/operations/agentd-hosting.md) for the demo worker. Dispatch through authenticated, fenced `agentd` without `kubectl exec` or test callbacks. Verify a single Codex turn and no start with stale evidence.
 - [ ] DEMO-004 **Show the result.** Validate CDX-007 and CDX-008 observations against the current Attempt and disclosure policy. Persist allowed events and the terminal outcome. Reconnect with `Last-Event-ID` through EVT-001 and EVT-002. Verify the final result agrees with EXE-003 without dispatching again. Use a small terminal command to show the turn and label the simulated model.
@@ -248,11 +248,11 @@ scope. Record completion alongside the item using the existing format.
 ## Phase 6 — Stateful standalone Runtime MVP
 
 - [ ] API-001 Implement OIDC/JWT verification, issuer/audience/algorithm/expiry validation, and claim-to-principal/tenant mapping.
-- [ ] API-002 Implement explicitly configured development/local authentication mode that cannot accidentally activate in production configuration.
+- [x] API-002 Implement explicitly configured development/local authentication mode that cannot accidentally activate in production configuration. — implemented in `6da7c2b`; verified 2026-12-28 by the local authentication tests and [DEMO-001](cmd/thinkpixelar/README.md#demo-001-create-and-replay-a-session).
 - [x] AUT-001 Implement bounded `LocalAuthority` using operator-defined Runtime Profile, duration, resource, and network constraints. — completed 2026-09-27; explicit local admission, operator-approved runtime/profile snapshots, finite deadlines, resource/network ceilings and transactional grant replay; [scope and verification](docs/evidence/aut-001-local-admission.md). Integrity validation and cancellation/expiry are implemented in AUT-002; API composition remains SES-001 / EXE-001–002.
 - [x] AUT-002 Make local authority grants immutable after issuance except for cancellation/expiry state. — completed 2026-09-27; durable immutable snapshots, integrity validation and monotonic cancellation/expiry; [scope and verification](docs/evidence/aut-002-immutable-local-grants.md). Full terminal reporting and Execution/Attempt composition remain.
 - [x] AUT-003 Clearly expose local-authority mode in telemetry/API so it cannot be mistaken for AG-governed execution. — completed 2026-09-27; startup warning, labeled local operations, bounded mode metrics and `/authorityz` diagnostics; [scope and verification](docs/evidence/aut-003-authority-visibility.md). Per-Execution API/SSE labels remain part of SES-001 / EXE-001–002 composition.
-- [x] SES-001 Implement `POST /v1/sessions` with idempotency, agent/runtime resolution, Runtime Profile validation, and tenant ownership. — completed 2026-09-27; atomic PROVISIONING creation, local approved runtime/profile binding, tenant/principal-scoped replay, creation event and durable Workspace/source intent; [scope and verification](docs/evidence/ses-001-session-creation.md). Executable authentication composition remains API-001/API-002; Workspace materialization and non-empty sources remain separate tasks.
+- [x] SES-001 Implement `POST /v1/sessions` with idempotency, agent/runtime resolution, Runtime Profile validation, and tenant ownership. — completed 2026-09-27; atomic PROVISIONING creation, local approved runtime/profile binding, tenant/principal-scoped replay, creation event and durable Workspace/source intent; [scope and verification](docs/evidence/ses-001-session-creation.md). DEMO-001 composes the local route in `thinkpixelar`. API-001, Workspace materialization and non-empty sources remain separate tasks.
 - [ ] SES-002 Implement `GET /v1/sessions` and `GET /v1/sessions/{id}` with cursor pagination and enumeration-safe authorization.
 - [ ] SES-003 Implement Session close/delete semantics with active-Execution checks and idempotent cleanup.
 - [x] EXE-001 Implement `POST /v1/sessions/{id}/executions`. — completed 2026-09-27; atomic local grant/Execution admission, Session writer/generation fencing, scoped replay, Confidential input and durable materialization intent; [scope and verification](docs/evidence/exe-001-execution-creation.md). Trusted authentication composition, AG admission and compute materialization remain separate work.

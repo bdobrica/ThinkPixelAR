@@ -2,18 +2,24 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"log/slog"
 	"net"
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	httpadapter "github.com/bdobrica/ThinkPixelAR/internal/adapters/http"
+	"github.com/bdobrica/ThinkPixelAR/internal/adapters/postgres"
 	agentdhost "github.com/bdobrica/ThinkPixelAR/internal/adapters/sandboxtransport/host"
+	sessions "github.com/bdobrica/ThinkPixelAR/internal/app/session"
 	"github.com/bdobrica/ThinkPixelAR/internal/config"
 	"github.com/bdobrica/ThinkPixelAR/internal/ports/clock"
+	"github.com/bdobrica/ThinkPixelAR/internal/primitives"
 	"github.com/bdobrica/ThinkPixelAR/internal/telemetry"
+	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
 func main() {
@@ -43,6 +49,46 @@ func run(logger *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	defer func() { _ = tracing.Shutdown(context.Background()) }()
+	options := httpadapter.Options{
+		Config: cfg.HTTP, Clock: clock.UTC{}, Logger: logger, Tracer: tracing.Tracer("thinkpixelar/http"),
+		Metrics: telemetry.NewMetrics(), AuthenticateSession: authenticate,
+	}
+	if cfg.LocalSessions != nil {
+		catalog, err := cfg.LocalSessions.Catalog()
+		if err != nil {
+			return err
+		}
+		db, err := sql.Open("pgx", cfg.Database.URL.Reveal())
+		if err != nil {
+			return errors.New("could not configure local Session database")
+		}
+		defer db.Close()
+		options.Ready = func(ctx context.Context) error {
+			check, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			return db.PingContext(check)
+		}
+		if err := options.Ready(ctx); err != nil {
+			return errors.New("could not connect to local Session database")
+		}
+		store, err := postgres.NewStore(db)
+		if err != nil {
+			return err
+		}
+		// Only the configured local principal can use this route. Its replay
+		// scope is enforced by the creator; tenant status is checked in the DB.
+		tenantID := primitives.ID(cfg.Authentication.TenantID)
+		access := func(_ context.Context, caller sessions.Caller, _ sessions.CreateRequest, _ primitives.ID) error {
+			if caller.TenantID != tenantID {
+				return sessions.ErrForbidden
+			}
+			return nil
+		}
+		options.Sessions, err = sessions.NewCreator(store.ActiveTenantOnly(), catalog, options.Clock, access)
+		if err != nil {
+			return err
+		}
+	}
 	var agentd *agentdhost.Host
 	if path, enabled := os.LookupEnv(agentdhost.ConfigEnvironment); enabled {
 		kc, err := config.LoadKubernetes(os.LookupEnv)
@@ -55,7 +101,7 @@ func run(logger *slog.Logger) error {
 		}
 		defer agentd.Close()
 	}
-	server, err := httpadapter.NewServer(httpadapter.Options{Config: cfg.HTTP, Clock: clock.UTC{}, Logger: logger, Tracer: tracing.Tracer("thinkpixelar/http"), Metrics: telemetry.NewMetrics(), AuthenticateSession: authenticate})
+	server, err := httpadapter.NewServer(options)
 	if err != nil {
 		return err
 	}

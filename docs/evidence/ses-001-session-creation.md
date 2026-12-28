@@ -17,10 +17,11 @@ callback checks current tenant status and create/disclosure policy. Caller JSON
 and identity headers cannot supply these values. Replay checks both the current
 request policy and access to the persisted Session ID.
 
-API-001/API-002 still own executable authentication configuration. The stock
-binary registers the route but returns 401 until authentication is composed;
-there is no implicit development authentication. A verifier without a creator
-returns 503. The HTTP integration test supplies an explicit test verifier.
+The [compiled service demo](../../cmd/thinkpixelar/README.md#demo-001-create-and-replay-a-session)
+composes the creator with API-002 local authentication and an active PostgreSQL
+tenant. Missing or invalid authentication returns 401. A valid local credential
+without the `local_sessions` configuration reaches a 503. The original component
+integration test supplies its own verifier.
 
 `sessionruntimes.NewLocal` snapshots operator-approved manifests and validated
 Runtime Profiles. It validates the embedded manifest schema, canonical digest,

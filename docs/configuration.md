@@ -100,7 +100,6 @@ export THINKPIXELAR_AUTH_TOKEN="$(python3 -c 'import secrets; print(secrets.toke
 export THINKPIXELAR_AUTH_TENANT_ID=018bcfe5-6800-7000-8000-000000000001
 export THINKPIXELAR_AUTH_SUBJECT=demo-operator
 export THINKPIXELAR_AUTH_EXPIRES_AT="$(date -u -d '+1 hour' +%Y-%m-%dT%H:%M:%SZ)"
-go run ./cmd/thinkpixelar
 ```
 
 Send `Authorization: Bearer <token>` on application requests. The credential is
@@ -112,19 +111,30 @@ or retire the credential by replacing configuration and restarting the process;
 restart does not extend its absolute expiry. Keep tenant and subject unchanged
 when rotating to preserve the caller identity used for ownership/idempotency.
 
-This is a single-operator development mechanism, not OIDC, delegation or Run
-authority. It must not be exposed through a reverse proxy or delivered to a
-sandbox. Normal application authorization and LocalAuthority admission remain
-required. Production OIDC/JWT verification is still `API-001`.
+Keep this single-operator credential on the loopback client and AR process.
+Production OIDC/JWT verification is `API-001`. Execution admission still requires
+its own authority check.
 
-The binary now connects this authenticator to all implemented Session/Execution
-routes. Its Session/Execution services and lifecycle workers are not yet composed:
-valid authentication reaches a `503` unavailable response, while missing/invalid
-authentication returns `401`. Health/metrics and authority diagnostics retain
-their existing behavior. This change does not by itself complete the standalone
-MVP.
+## Local Session creation
 
-Verification: `go test -race ./internal/config ./internal/adapters/http ./cmd/thinkpixelar`
-checks configuration, identity spoofing, token rotation/expiry, route enforcement,
-and real process startup/shutdown including production rejection and token-free
-diagnostics. Database/Kata continuation is outside this authentication check.
+Set `THINKPIXELAR_CONFIG_FILE` to a trusted JSON configuration with one
+`local_sessions` object and set `THINKPIXELAR_DATABASE_URL` to a migrated
+PostgreSQL database. The configured tenant must already exist and be `ACTIVE`.
+The service checks tenant status inside each Session transaction, including
+replay. A restricted database role needs privileges for `SELECT … FOR SHARE`
+on `tenants` and for the Session, event, outbox, and idempotency writes.
+
+| `local_sessions` field | Value |
+| --- | --- |
+| `runtime_id`, `agent_id`, `agent_version_id` | Approved identifiers. Use `runtime_id` as `agent_runtime_spec_id` in the request. |
+| `manifest`, `manifest_digest` | [AgentRuntimeSpec](contracts/agent-runtime-spec.md) JSON object with an immutable OCI image, and its RFC 8785 SHA-256 digest. |
+| `profile`, `profile_digest` | [Runtime Profile](contracts/runtime-profiles.md) JSON object, and its RFC 8785 SHA-256 digest. Use the profile's `name` as `runtime_profile_id`. |
+| `implementation` | JSON object with the reviewed implementation mapping. Its `references` must match the profile's `implementation` object. |
+| `policy_digest`, `qualification_digest` | `sha256:<hex>` identifiers of the reviewed local policy and external qualification evidence for the exact pair and implementation mapping. |
+
+Use the reviewed documents and digests from the trusted operator approval. AR
+validates the manifest, profile, pins, and reference mapping at startup and
+records the evidence with the provisioning intent. Live runtime and platform
+qualification belongs to the compute path. See the executable demo for a
+disposable PostgreSQL fixture and the expected response.
+[DEMO-001 reproduction](../cmd/thinkpixelar/README.md#demo-001-create-and-replay-a-session)

@@ -19,6 +19,7 @@ import (
 
 var (
 	ErrNotFound              = errors.New("persistent resource not found")
+	ErrInactiveTenant        = errors.New("persistent tenant missing or inactive")
 	ErrConflict              = errors.New("persistent resource conflict")
 	ErrRequestDigestMismatch = errors.New("idempotency request digest mismatch")
 )

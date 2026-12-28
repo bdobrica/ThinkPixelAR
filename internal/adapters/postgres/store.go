@@ -21,7 +21,10 @@ import (
 )
 
 // Store implements tenant-scoped repositories over PostgreSQL.
-type Store struct{ db *sql.DB }
+type Store struct {
+	db               *sql.DB
+	activeTenantOnly bool
+}
 
 var _ persistence.TransactionManager = (*Store)(nil)
 
@@ -30,6 +33,13 @@ func NewStore(db *sql.DB) (*Store, error) {
 		return nil, errors.New("postgres database is required")
 	}
 	return &Store{db: db}, nil
+}
+
+// ActiveTenantOnly uses the same database with an active-tenant check held for
+// each transaction. Concurrent requests share the lock; suspension waits for
+// already authorized transactions to commit or roll back.
+func (s *Store) ActiveTenantOnly() *Store {
+	return &Store{db: s.db, activeTenantOnly: true}
 }
 
 func (s *Store) WithinTransaction(ctx context.Context, tenantID primitives.ID, work func(context.Context, persistence.Repositories) error) error {
@@ -46,6 +56,16 @@ func (s *Store) WithinTransaction(ctx context.Context, tenantID primitives.ID, w
 	defer tx.Rollback()
 	if _, err = tx.ExecContext(ctx, `SELECT set_config('thinkpixelar.tenant_id', $1, true)`, tenantID); err != nil {
 		return fmt.Errorf("set tenant context: %w", err)
+	}
+	if s.activeTenantOnly {
+		var active bool
+		err := tx.QueryRowContext(ctx, `SELECT status = 'ACTIVE' FROM tenants WHERE tenant_id = $1 FOR SHARE`, tenantID).Scan(&active)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && !active) {
+			return persistence.ErrInactiveTenant
+		}
+		if err != nil {
+			return fmt.Errorf("check tenant status: %w", err)
+		}
 	}
 	repos := &repositories{tx: tx, tenantID: tenantID}
 	if err = work(ctx, repos); err != nil {

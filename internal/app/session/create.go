@@ -208,6 +208,8 @@ func (c *Creator) Create(ctx context.Context, caller Caller, key string, r Creat
 	})
 	if err != nil {
 		switch {
+		case errors.Is(err, persistence.ErrInactiveTenant):
+			return Result{}, ErrForbidden
 		case errors.Is(err, ErrForbidden), errors.Is(err, ErrUnsupported), errors.Is(err, ErrConflict):
 			return Result{}, err
 		case errors.Is(err, persistence.ErrRequestDigestMismatch):
