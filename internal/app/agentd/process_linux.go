@@ -45,6 +45,8 @@ type Processes struct {
 	executeTurn    bool
 	restore        *codex.RestoreState
 	resumeProbe    bool // Infrastructure-only supervisor; no execution-local provider route.
+	modelEndpoint  string
+	modelCA        string
 	restoreUsed    bool // One checkpoint import per supervisor; never rewind after work.
 	commandBytes   uint32
 	current        *child
@@ -66,6 +68,7 @@ type child struct {
 	stdout, stderr *captureWriter
 	codex          *codex.Client
 	codexHome      string
+	modelKey       string // Process-local disclosure check, never written to disk.
 	threadID       string // Accessed only under the process operation gate.
 }
 
@@ -96,7 +99,8 @@ func NewProcesses(c Config) (*Processes, error) {
 	if executeTurn && (!createThread || !slices.Contains(c.RequiredCapabilities, control.TurnCapability)) {
 		return nil, ErrConfig
 	}
-	return &Processes{config: h, codex: isCodex, createThread: createThread, executeTurn: executeTurn, commandBytes: c.Limits.CommandBytes}, nil
+	return &Processes{config: h, codex: isCodex, createThread: createThread, executeTurn: executeTurn,
+		modelEndpoint: c.ModelEndpoint, modelCA: c.ModelCA, commandBytes: c.Limits.CommandBytes}, nil
 }
 
 // NewProcessesWithCapture opts into bounded, redacted capture. A nil sanitizer
@@ -182,6 +186,17 @@ func (p *Processes) operation(ctx context.Context, budget time.Duration, f func(
 func (p *Processes) Start(ctx context.Context) (primitives.ID, error) {
 	return p.operation(ctx, time.Duration(p.config.StartTimeoutMS)*time.Millisecond, p.start)
 }
+func (p *Processes) startWithModel(ctx context.Context, key []byte) (primitives.ID, error) {
+	if p.modelEndpoint == "" || !control.ValidModelKey(key) {
+		return "", ErrControl
+	}
+	// Copy before the asynchronous launch. Only the child environment and the
+	// live stream redactor retain the key, bounded by the process lifetime.
+	secret := string(key)
+	return p.operation(ctx, time.Duration(p.config.StartTimeoutMS)*time.Millisecond, func(ctx context.Context) (primitives.ID, error) {
+		return p.launch(ctx, secret)
+	})
+}
 func (p *Processes) Stop(ctx context.Context, id primitives.ID) error {
 	_, err := p.operation(ctx, p.stopBudget(), func(ctx context.Context) (primitives.ID, error) { return "", p.stop(ctx, id, false) })
 	return err
@@ -205,6 +220,12 @@ func (p *Processes) stopBudget() time.Duration {
 	return time.Duration(p.config.StopGraceMS+p.config.KillWaitMS) * time.Millisecond
 }
 func (p *Processes) start(ctx context.Context) (primitives.ID, error) {
+	if p.modelEndpoint != "" {
+		return "", ErrControl
+	}
+	return p.launch(ctx, "")
+}
+func (p *Processes) launch(ctx context.Context, key string) (primitives.ID, error) {
 	if p.closing.Load() {
 		return "", ErrProcessClosed
 	}
@@ -236,7 +257,7 @@ func (p *Processes) start(ctx context.Context) (primitives.ID, error) {
 	cmd.Env = []string{} // Never inherit agentd's environment or credentials.
 	// No shell, extra descriptors, terminal or output logging.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	c := &child{owner: p, id: id, cmd: cmd, done: make(chan struct{})}
+	c := &child{owner: p, id: id, cmd: cmd, done: make(chan struct{}), modelKey: key}
 	if p.captureLimits != nil {
 		c.capture, err = newCapture(id, p.captureLimits, p.sanitizer)
 		if err != nil {
@@ -250,7 +271,7 @@ func (p *Processes) start(ctx context.Context) (primitives.ID, error) {
 	}
 	closeChildPipes := func() {}
 	if p.codex {
-		closeChildPipes, err = c.prepareCodex()
+		closeChildPipes, err = c.prepareCodex(key)
 		if err != nil {
 			if c.capture != nil {
 				c.capture.Close()
@@ -269,6 +290,9 @@ func (p *Processes) start(ctx context.Context) (primitives.ID, error) {
 		return "", ErrProcess
 	}
 	closeChildPipes()
+	if key != "" {
+		cmd.Env = nil
+	}
 	p.current = c
 	p.active.Store(c)
 	go c.reap()

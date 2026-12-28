@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strconv"
 
 	"github.com/bdobrica/ThinkPixelAR/internal/adapters/harness/codex"
 )
@@ -32,7 +33,7 @@ func NewProcessesWithCodexRestore(c Config, state codex.RestoreState) (*Processe
 // prepareCodex runs only after bootstrap selection and command admission. It
 // connects private protocol pipes, not diagnostic capture, to the pinned child.
 // Child environment values are constructed here; nothing is inherited from agentd.
-func (c *child) prepareCodex() (func(), error) {
+func (c *child) prepareCodex(key string) (func(), error) {
 	home, err := os.MkdirTemp("/tmp", "thinkpixel-codex-")
 	if err != nil {
 		return nil, ErrProcess
@@ -81,6 +82,28 @@ func (c *child) prepareCodex() (func(), error) {
 	c.codex = codex.NewClient(input, output)
 	c.cmd.Stdin, c.cmd.Stdout = in, out
 	c.cmd.Env = []string{"HOME=" + home, "CODEX_HOME=" + home + "/codex", "PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8"}
+	if key != "" {
+		c.cmd.Env = append(c.cmd.Env, "THINKPIXEL_EXECUTION_MODEL_KEY="+key)
+		if c.owner.modelCA != "" {
+			ca := filepath.Join(home, "gateway-ca.pem")
+			if err := os.WriteFile(ca, []byte(c.owner.modelCA), 0600); err != nil {
+				_ = in.Close()
+				_ = out.Close()
+				_ = c.closeCodex()
+				return nil, ErrProcess
+			}
+			c.cmd.Env = append(c.cmd.Env, "CODEX_CA_CERTIFICATE="+ca)
+		}
+		c.cmd.Args = append(c.cmd.Args,
+			"-c", `model="gpt-6-luna"`, "-c", `model_provider="thinkpixel"`,
+			"-c", `model_providers.thinkpixel.name="ThinkPixelLLMGW"`,
+			"-c", "model_providers.thinkpixel.base_url="+strconv.Quote(c.owner.modelEndpoint),
+			"-c", `model_providers.thinkpixel.wire_api="responses"`,
+			"-c", `model_providers.thinkpixel.env_key="THINKPIXEL_EXECUTION_MODEL_KEY"`,
+			"-c", "model_providers.thinkpixel.request_max_retries=0",
+			"-c", "model_providers.thinkpixel.stream_max_retries=0",
+			"-c", `web_search="disabled"`, "-c", `shell_environment_policy.inherit="none"`)
+	}
 	return func() { _ = in.Close(); _ = out.Close() }, nil
 }
 

@@ -4,6 +4,7 @@ package agentd
 
 import (
 	"bytes"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"io"
@@ -14,7 +15,9 @@ import (
 	"strings"
 
 	agentdv1 "github.com/bdobrica/ThinkPixelAR/api/agentd/v1"
+	"github.com/bdobrica/ThinkPixelAR/internal/adapters/sandboxtransport/control"
 	"github.com/bdobrica/ThinkPixelAR/internal/adapters/sandboxtransport/protocol"
+	"slices"
 )
 
 const BootstrapRoot = "/run/thinkpixel/bootstrap"
@@ -46,6 +49,8 @@ type Config struct {
 	RequiredCapabilities  []string               `json:"required_capabilities"`
 	Limits                *agentdv1.Limits       `json:"limits"`
 	Harness               HarnessConfig          `json:"harness"`
+	ModelEndpoint         string                 `json:"model_endpoint,omitempty"`
+	ModelCA               string                 `json:"model_ca,omitempty"`
 }
 
 // DecodeConfig rejects duplicate keys, unknown fields, trailing values, nulls
@@ -72,6 +77,20 @@ func DecodeConfig(raw []byte) (Config, error) {
 }
 func (c Config) Validate() error {
 	if c.Version != 1 || c.ControlDeadlineUnixMS < 0 {
+		return ErrConfig
+	}
+	if c.ModelEndpoint != "" || slices.Contains(c.Capabilities, control.ModelCapability) {
+		model, err := url.Parse(c.ModelEndpoint)
+		if err != nil || len(c.ModelEndpoint) > 512 || model.Scheme != "https" || !dnsName(model.Hostname()) ||
+			net.ParseIP(model.Hostname()) != nil || model.User != nil || model.Path != "/v1" || model.RawPath != "" ||
+			model.RawQuery != "" || model.ForceQuery || strings.Contains(c.ModelEndpoint, "#") ||
+			!slices.Contains(c.RequiredCapabilities, control.ModelCapability) || !slices.Contains(c.RequiredCapabilities, control.TurnCapability) {
+			return ErrConfig
+		}
+		if len(c.ModelCA) > 8192 || c.ModelCA != "" && !x509.NewCertPool().AppendCertsFromPEM([]byte(c.ModelCA)) {
+			return ErrConfig
+		}
+	} else if c.ModelCA != "" {
 		return ErrConfig
 	}
 	u, err := url.Parse(c.Endpoint)

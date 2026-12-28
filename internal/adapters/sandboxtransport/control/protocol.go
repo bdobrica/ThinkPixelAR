@@ -30,10 +30,17 @@ func Command(f *agentdv1.Envelope, configuration string) error {
 		return ErrControl
 	}
 	c := f.GetCommand()
+	digest := Digest(c.Kind, configuration, f.HarnessHandle)
 	if c.Kind == agentdv1.Command_EXECUTE {
 		if err := turnCommand(f, configuration); err != nil {
 			return err
 		}
+		digest = TurnDigest(configuration, f.HarnessHandle, c.Payload)
+	} else if c.Kind == agentdv1.Command_START && c.PayloadSchema == ModelCapability {
+		if c.ConfigurationDigest != configuration || c.ArtifactReference != "" || !ValidModelKey(c.Payload) {
+			return ErrControl
+		}
+		digest = ModelStartDigest(configuration, f.HarnessHandle, c.Payload)
 	} else {
 		if c.ConfigurationDigest != configuration || c.PayloadSchema != Capability || len(c.Payload) != 0 || c.ArtifactReference != "" {
 			return ErrControl
@@ -50,7 +57,7 @@ func Command(f *agentdv1.Envelope, configuration string) error {
 	if _, err := primitives.ParseID(f.OperationId); err != nil {
 		return ErrControl
 	}
-	if (c.Kind != agentdv1.Command_EXECUTE && f.RequestDigest != Digest(c.Kind, configuration, f.HarnessHandle)) || f.SentUnixMs <= 0 || f.DeadlineUnixMs <= f.SentUnixMs || f.DeadlineUnixMs <= time.Now().UnixMilli() {
+	if f.RequestDigest != digest || f.SentUnixMs <= 0 || f.DeadlineUnixMs <= f.SentUnixMs || f.DeadlineUnixMs <= time.Now().UnixMilli() {
 		return ErrControl
 	}
 	return nil

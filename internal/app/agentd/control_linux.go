@@ -106,7 +106,12 @@ func (p *ProcessControl) execute(ctx context.Context, f *agentdv1.Envelope) comm
 			break
 		}
 		p.handle = f.HarnessHandle
-		_, err = p.processes.Start(ctx)
+		if c.PayloadSchema == control.ModelCapability {
+			_, err = p.processes.startWithModel(ctx, c.Payload)
+			clear(c.Payload)
+		} else {
+			_, err = p.processes.Start(ctx)
+		}
 	case agentdv1.Command_EXECUTE:
 		if p.handle != f.HarnessHandle {
 			break
@@ -174,6 +179,9 @@ func (p *ProcessControl) Serve(ctx context.Context, s *grpctransport.Session, b 
 	}
 	defer p.gate.Unlock()
 	if !slices.Contains(s.Welcome().Capabilities, control.Capability) || (p.processes.executeTurn && !slices.Contains(s.Welcome().Capabilities, control.TurnCapability)) {
+		return ErrConfig
+	}
+	if p.processes.modelEndpoint != "" && !slices.Contains(s.Welcome().Capabilities, control.ModelCapability) {
 		return ErrConfig
 	}
 	if !p.operation.TryLock() {
