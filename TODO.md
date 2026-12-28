@@ -22,11 +22,15 @@ database and a fresh scratch slot. Run `sh test/e2e/standalone/run.sh`. Expect
 `E2E-001 LIVE PASS`, `E2E-002 LIVE PASS` and `E2E-003 LIVE PASS`. Use the [continuity evidence](docs/evidence/e2e-002-continuity.md)
 to explain what survived replacement. The test drives the lifecycle, writes the file and simulates the model.
 
-**Check LLM-001 in parallel.** From a trusted host, run the pinned Codex 0.155.0
-client through one native OpenAI route on LLMGW. Verify streamed
-`POST /v1/responses`, completion, request ID and usage. Report an unsupported
-stream to LLMGW and continue the local steps with the loopback model. If the
-gateway requires an AG Run, move the AG handoff below ahead of the live turns.
+**Check LLM-001 in parallel.** On 2026-12-28, a direct `gpt-4o-mini` request to
+the deployed gateway (`sha256:62ff8ae5b7e01b6639feab6cc439c619ce70ffdfb07f57416d9f6ad05826b747`)
+streamed `response.completed`. Gateway request `0f355cee-0454-4d88-881d-b2085269b503`
+recorded 14 input and 4 output tokens. Codex 0.155.0 received `400 invalid_json`.
+Separate validation probes confirmed rejection of nested `tools` in a `namespace`
+tool and top-level `client_metadata`. Close those compatibility gaps in LLMGW
+and rerun Codex to verify completion, request ID, and usage. Continue local steps
+with the loopback model. If the gateway requires an AG Run, move the AG handoff
+below ahead of the live turns.
 
 **Build in this order.** Each step closes a gap between existing components.
 Keep the deterministic test as a regression check.
