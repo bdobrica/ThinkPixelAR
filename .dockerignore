@@ -5,7 +5,8 @@
 .agents
 node_modules
 deploy
-docs
+docs/*
+!docs/contracts/
 test
 migrations
 scripts
