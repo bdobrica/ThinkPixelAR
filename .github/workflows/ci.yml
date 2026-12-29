@@ -23,11 +23,6 @@ jobs:
     name: Baseline verification
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    env:
-      GOCACHE: ${{ runner.temp }}/thinkpixelar-${{ github.run_id }}-${{ github.run_attempt }}/go-build
-      GOMODCACHE: ${{ runner.temp }}/thinkpixelar-${{ github.run_id }}-${{ github.run_attempt }}/go-mod
-      TMPDIR: ${{ runner.temp }}/thinkpixelar-${{ github.run_id }}-${{ github.run_attempt }}/tmp
-      npm_config_cache: ${{ runner.temp }}/thinkpixelar-${{ github.run_id }}-${{ github.run_attempt }}/npm
     steps:
       - name: Check out source
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -47,7 +42,15 @@ jobs:
           package-manager-cache: false
 
       - name: Create isolated temporary directories
-        run: mkdir -p "$GOCACHE" "$GOMODCACHE" "$TMPDIR" "$npm_config_cache"
+        run: |
+          base="${RUNNER_TEMP}/thinkpixelar-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          mkdir -p "${base}/go-build" "${base}/go-mod" "${base}/tmp" "${base}/npm"
+          {
+            echo "GOCACHE=${base}/go-build"
+            echo "GOMODCACHE=${base}/go-mod"
+            echo "TMPDIR=${base}/tmp"
+            echo "npm_config_cache=${base}/npm"
+          } >> "$GITHUB_ENV"
 
       - name: Install Protobuf compiler (exact upstream version checked by generation gate)
         run: sudo apt-get update && sudo apt-get install --yes protobuf-compiler
@@ -75,10 +78,6 @@ jobs:
     name: Agentd image smoke
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    env:
-      GOCACHE: ${{ runner.temp }}/thinkpixelar-agentd-${{ github.run_id }}-${{ github.run_attempt }}/go-build
-      GOMODCACHE: ${{ runner.temp }}/thinkpixelar-agentd-${{ github.run_id }}-${{ github.run_attempt }}/go-mod
-      TMPDIR: ${{ runner.temp }}/thinkpixelar-agentd-${{ github.run_id }}-${{ github.run_attempt }}/tmp
     steps:
       - name: Check out source
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -92,7 +91,14 @@ jobs:
           cache: false
 
       - name: Create isolated temporary directories
-        run: mkdir -p "$GOCACHE" "$GOMODCACHE" "$TMPDIR"
+        run: |
+          base="${RUNNER_TEMP}/thinkpixelar-agentd-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          mkdir -p "${base}/go-build" "${base}/go-mod" "${base}/tmp"
+          {
+            echo "GOCACHE=${base}/go-build"
+            echo "GOMODCACHE=${base}/go-mod"
+            echo "TMPDIR=${base}/tmp"
+          } >> "$GITHUB_ENV"
 
       - name: Build and smoke-test agentd image
         run: make agentd-image-smoke
@@ -101,10 +107,6 @@ jobs:
     name: PostgreSQL migration from empty
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    env:
-      GOCACHE: ${{ runner.temp }}/thinkpixelar-pg-${{ github.run_id }}-${{ github.run_attempt }}/go-build
-      GOMODCACHE: ${{ runner.temp }}/thinkpixelar-pg-${{ github.run_id }}-${{ github.run_attempt }}/go-mod
-      TMPDIR: ${{ runner.temp }}/thinkpixelar-pg-${{ github.run_id }}-${{ github.run_attempt }}/tmp
     steps:
       - name: Check out source
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -118,7 +120,14 @@ jobs:
           cache: false
 
       - name: Create isolated temporary directories
-        run: mkdir -p "$GOCACHE" "$GOMODCACHE" "$TMPDIR"
+        run: |
+          base="${RUNNER_TEMP}/thinkpixelar-pg-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          mkdir -p "${base}/go-build" "${base}/go-mod" "${base}/tmp"
+          {
+            echo "GOCACHE=${base}/go-build"
+            echo "GOMODCACHE=${base}/go-mod"
+            echo "TMPDIR=${base}/tmp"
+          } >> "$GITHUB_ENV"
 
       - name: Test migrations on pinned PostgreSQL
         run: make test-db-migrations
