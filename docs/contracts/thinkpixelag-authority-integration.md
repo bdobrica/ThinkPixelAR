@@ -6,6 +6,20 @@ Reviewed ThinkPixelAG source revision: `b1678683058845b63e9188b5b60a5b01b1fcadf2
 
 This review revision records the contract inspected for ARC-010. It is not the eventual release compatibility pin; `docs/supported-versions.md` will identify tested release artifacts.
 
+## Governed demo coverage
+
+The [AR demo](../../cmd/thinkpixelar/README.md#governed-demo) uses AG's trusted
+worker HTTP API to claim an already admitted Run over mTLS, renew its lease,
+start it, and report completion or failure. It binds the claimed version,
+image, deadline, and supported resource envelope to the AR Execution. The
+operator selects the admitted Run and provides the demo tenant and subject.
+
+The implementation is scoped to the demo. Full integration still needs the
+authoritative tenant and subject projection, durable reconciliation after
+restart, timeout reporting, and gateway enforcement for cumulative model
+budgets. The review below records the broader release contract and the
+historical gaps found at the cited revision.
+
 ## Current ThinkPixelAG behavior
 
 ThinkPixelAG (AG) owns governed Run admission and lifecycle. Its current public OpenAPI supports Run creation, query, signals, cancellation, and ordered events. Its application/domain worker boundary supports tenant-scoped claim, bounded heartbeat, and fenced `START`, `COMPLETE`, `FAIL`, and `TIMEOUT` operations.

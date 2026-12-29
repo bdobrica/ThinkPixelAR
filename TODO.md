@@ -1,10 +1,10 @@
 # ThinkPixelAR TODO
 
-**Next on the API path is the first live Kata turn in DEMO-003.** The compiled
-service provisions the Workspace and acquires the Execution Sandbox. The Kata
-guest passed live infrastructure checks, authenticated over mTLS and rotated
-its credential. The local gateway test passed two turns in separate Codex
-processes on the same thread. [Milestone 1 runbook](docs/operations/local-milestone-one.md)
+**Next on the API path is confirming live turn completion in DEMO-003.** The
+compiled service provisions the Workspace, acquires a Kata Sandbox, dispatches
+Codex over agentd mTLS, and streams assistant events from a live LLMGW turn.
+The [Milestone 1 runbook](docs/operations/local-milestone-one.md) covers the
+checkpoint and resume path.
 
 [Demo scenario](PLAN.md#14-delivery-phases-and-exit-gates) · [MVP criteria](PLAN.md#13-mvp-definition) · [Release gates](PLAN.md#18-rc-and-release-promotion-quality-gates)
 
@@ -32,7 +32,8 @@ tokens, and 7 output tokens, matching Codex. The smoke used the development key
 over an SSH tunnel. The local runtime now configures the gateway HTTPS endpoint
 and uses per-Execution keys. A separate supervisor test verified two live
 turns on the same thread, with a fresh process and key for turn two. The
-compiled Kata run remains blocked on START acknowledgement.
+compiled Kata path confirmed START and EXECUTE acknowledgements and live
+Responses requests with scoped keys, including key retirement.
 [Reproduce the gateway smoke](docs/operations/codex-compatibility.md#check-the-live-gateway-route).
 
 **Build in this order.** Each step closes a gap between existing components.
@@ -42,7 +43,7 @@ Keep the deterministic test as a regression check.
 - [x] DEMO-002 **Admit one Execution.** On 2026-12-28 the compiled service materialized both empty Workspace volumes on `k3spi-02`, deleted the Kata initializer, and emitted the Session `READY` event. EXE-001 replay returned the same Execution, with one Execution and one grant in PostgreSQL. [Local configuration](cmd/thinkpixelar/README.md#demo-002-provision-and-admit-an-execution).
 - [ ] DEMO-003 **Run one turn.**
   - [x] Acquire a real Kata Sandbox for the current Attempt and publish fresh [trusted evidence](docs/operations/agentd-hosting.md). The compiled service authenticated the guest over mTLS and rotated its bootstrap credential on 2026-12-28.
-  - [ ] Complete one Codex turn through authenticated, fenced agentd using the normal dispatcher. The last qualified Kata run reached START without an acknowledgement. Verify stale evidence also prevents a start.
+  - [ ] Complete one Codex turn through the normal dispatcher. The 2026-12-29 Kata run acknowledged START and EXECUTE and reached LLMGW. The current gap is a fenced terminal observation and acknowledged STOP. Verify that stale evidence prevents a start.
 - [ ] DEMO-004 **Show the result.**
   - [x] On 2026-12-28, reconnect to the compiled Execution stream using `Last-Event-ID` and replay its persisted failure outcome. EXE-003 returned the same state.
   - [ ] Verify that CDX-007/008 assistant events pass current Attempt and disclosure checks. Display approved events, usage and the successful terminal outcome from a live Kata turn through [the terminal command](docs/operations/local-milestone-one.md#run-the-review). Verify replay causes no redispatch.
@@ -62,8 +63,8 @@ qualification can wait unless they block this path.
 
 ### Demo C — governed ThinkPixel path
 
-1. **Obtain real authority.** Resolve the blocking [AG worker gaps](docs/contracts/thinkpixelag-authority-integration.md) with ThinkPixelAG. Start with TAG-001–004 for admission. Connect the required TAG-005–012 checks for binding, lease, fencing, cancellation and reporting. Use a new AG-bound Session for both Runs.
-2. **Show one approved action.** Materialize a governed revision (TPG-005). Verify a denied request creates no comment. Approve a distinct `github.pull.comment` via AG and TG on a demo PR. Show exactly one comment URL. Reconcile any uncertain outcome before retrying (TPG-001–004, TPG-006).
+1. **Obtain real authority.** The [governed demo](cmd/thinkpixelar/README.md#governed-demo) exercised AG claim, START and heartbeat over mTLS with a pinned agent version and live lease. Track full binding, lease, fencing, cancellation and reporting requirements in [TAG-001–012](docs/contracts/thinkpixelag-authority-integration.md).
+2. **Show one approved action.** On 2026-12-29 an AG deny prevented a provider write. A subsequent Kata Run used scoped TG authority to post exactly one approved `github.pull.comment`. A vetted single-file Workspace supplied the source. Governed revision materialization (TPG-005) and a successful checkpoint of the write Session remain open.
 3. **Prove continuation.** Repeat the follow-up under a fresh Run. Verify cancellation, revocation, stale credential rejection and trace correlation (EXE-005, SES-007, SEC-002–003, E2E-004–009). Package the reproducible scenario and reset command in MVP-007.
 
 Evaluate the standalone (MVP-001–003) and integrated (MVP-004–006) gates
