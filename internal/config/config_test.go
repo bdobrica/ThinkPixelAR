@@ -9,6 +9,30 @@ import (
 	"time"
 )
 
+func TestRuntimeSettingsFileAndEnvironment(t *testing.T) {
+	cfg, err := Load(Options{
+		FilePath: "settings.json",
+		ReadFile: func(string) ([]byte, error) {
+			return []byte(`{"runtime":{"mcp_request_timeout":"30s","mcp_framing_timeout":"7s","storage_timeout":"15s","workspace_config_file":"/etc/ar/runtime.json"}}`), nil
+		},
+		LookupEnv: environment(map[string]string{"TPTG_MCP_REQUEST_TIMEOUT": "40.125s", "THINKPIXELAR_LLMGW_MINT_TIMEOUT": "35s"}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := cfg.Runtime
+	if s.WorkspaceConfigFile != "/etc/ar/runtime.json" || s.MCPRequestTimeout.Duration() != 40125*time.Millisecond ||
+		s.MCPFramingTimeout.Duration() != 7*time.Second || s.MCPSetupTimeout.Duration() != 5*time.Second ||
+		s.StorageTimeout.Duration() != 15*time.Second || s.MintTimeout.Duration() != 35*time.Second {
+		t.Fatalf("unexpected runtime settings: %+v", s)
+	}
+	for _, invalid := range []string{"", "999ms", "1.0001s", "120001ms"} {
+		if _, err := Load(Options{LookupEnv: environment(map[string]string{"TPTG_MCP_REQUEST_TIMEOUT": invalid})}); err == nil {
+			t.Errorf("accepted invalid dispatch budget %q", invalid)
+		}
+	}
+}
+
 func TestLoadDefaults(t *testing.T) {
 	config, err := Load(Options{LookupEnv: environment(nil)})
 	if err != nil {

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -180,6 +181,35 @@ func TestCodexSuppressedDiagnosticsDoNotStopChild(t *testing.T) {
 	}
 	if err := p.Stop(t.Context(), id); err != nil {
 		t.Fatal("suppressed diagnostics interrupted shutdown", err)
+	}
+}
+
+func TestCodexPassesMCPBudgetOnlyToBridge(t *testing.T) {
+	c := &child{
+		owner:    &Processes{mcpEndpoint: "https://tg.example.invalid/mcp", mcpTimeoutMS: 70125, mcpFramingMS: 7000},
+		cmd:      exec.Command(codex.Command()[0], codex.Command()[1:]...),
+		mcpToken: "fixture-token",
+	}
+	closeChildPipes, err := c.prepareCodex()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeChildPipes()
+	defer c.closeCodex()
+	for _, setting := range []string{
+		`mcp_servers.thinkpixeltg.env.TPTG_MCP_REQUEST_TIMEOUT="1m10.125s"`,
+		`mcp_servers.thinkpixeltg.env.TPTG_MCP_FRAMING_TIMEOUT="7s"`,
+		`mcp_servers.thinkpixeltg.env.TPTG_MCP_SETUP_TIMEOUT="5s"`,
+		"mcp_servers.thinkpixeltg.tool_timeout_sec=84",
+	} {
+		if !slices.Contains(c.cmd.Args, setting) {
+			t.Errorf("missing MCP launch setting %s", setting)
+		}
+	}
+	for _, env := range c.cmd.Env {
+		if strings.HasPrefix(env, "TPTG_MCP_") {
+			t.Fatal("MCP timeout leaked into the Codex environment")
+		}
 	}
 }
 

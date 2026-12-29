@@ -101,6 +101,7 @@ type Config struct {
 	Database       DatabaseConfig                 `json:"database"`
 	Authentication AuthenticationConfig           `json:"authentication"`
 	LocalSessions  *sessionruntimes.LocalApproval `json:"local_sessions,omitempty"`
+	Runtime        RuntimeSettings                `json:"runtime"`
 }
 
 type HTTPConfig struct {
@@ -122,6 +123,7 @@ func Default() Config {
 	return Config{
 		Environment:    EnvironmentDevelopment,
 		Authentication: AuthenticationConfig{Mode: AuthenticationDisabled},
+		Runtime:        defaultRuntimeSettings(),
 		HTTP: HTTPConfig{
 			ListenAddress:     "127.0.0.1:8080",
 			ReadHeaderTimeout: Duration(5 * time.Second),
@@ -209,7 +211,7 @@ func applyEnvironment(config *Config, lookup func(string) (string, bool)) error 
 			*item.target = Duration(parsed)
 		}
 	}
-	return nil
+	return config.Runtime.configure(lookup)
 }
 
 func stringValue(lookup func(string) (string, bool), name string, set func(string)) {

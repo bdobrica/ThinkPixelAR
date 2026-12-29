@@ -24,24 +24,25 @@ import (
 	canonical "github.com/cyberphone/json-canonicalization/go/src/webpki.org/jsoncanonicalizer"
 )
 
-type DemoExecution struct {
+type ExecutionMaterialization struct {
 	Grant                 authority.Grant
 	Scope                 sandbox.Scope
 	Input                 string
 	GrantDigest           string
 	Attachment            workspace.Attachment
 	ArtifactDigest        string
+	ArtifactFile          string
 	WorkspaceGenerationID primitives.ID
 	RestoreCheckpointID   primitives.ID
 }
 
-func (DemoExecution) String() string     { return "[restricted execution materialization]" }
-func (e DemoExecution) GoString() string { return e.String() }
+func (ExecutionMaterialization) String() string     { return "[restricted execution materialization]" }
+func (e ExecutionMaterialization) GoString() string { return e.String() }
 
-// BeginDemoExecution commits the single physical Attempt and writer fence.
+// BeginExecutionMaterialization commits the single physical Attempt and writer fence.
 // Once committed, this lane never redispatches that Execution after failure.
-func (s *Store) BeginDemoExecution(ctx context.Context, msg *outbox.Message, i executions.QueueIntent, supported []byte, configDigest string, now time.Time) (DemoExecution, error) {
-	var out DemoExecution
+func (s *Store) BeginExecutionMaterialization(ctx context.Context, msg *outbox.Message, i executions.QueueIntent, supported []byte, configDigest string, now time.Time) (ExecutionMaterialization, error) {
+	var out ExecutionMaterialization
 	tenant := msg.TenantID()
 	aid, err := primitives.NewID(now)
 	if err != nil {
@@ -64,7 +65,7 @@ func (s *Store) BeginDemoExecution(ctx context.Context, msg *outbox.Message, i e
 			return persistence.ErrConflict
 		}
 		if _, terminal := e.TerminalAt(); terminal {
-			return markDemoDelivered(ctx, r, msg, now)
+			return markWorkDelivered(ctx, r, msg, now)
 		}
 		if e.State() != execution.Queued || sess.State() != session.Active || sess.ExecutionGeneration() != i.Generation {
 			return persistence.ErrConflict
@@ -95,7 +96,7 @@ func (s *Store) BeginDemoExecution(ctx context.Context, msg *outbox.Message, i e
 			return persistence.ErrConflict
 		}
 		if !g.ExpiresAt.After(now) {
-			return failQueuedDemo(ctx, r, msg, e, sess, g, now)
+			return failQueuedExecution(ctx, r, msg, e, sess, g, now)
 		}
 		scope := sandbox.Scope{TenantID: tenant, SessionID: i.SessionID, ExecutionID: i.ExecutionID, AttemptID: aid, SandboxID: sbid, Generation: i.Generation, AttemptOrdinal: 1}
 		var a workspace.Attachment
@@ -125,7 +126,7 @@ func (s *Store) BeginDemoExecution(ctx context.Context, msg *outbox.Message, i e
 				return workspace.ErrConflict
 			}
 		case 2:
-			resumed, observation, e := loadDemoContinuation(ctx, tx, tenant, i.SessionID)
+			resumed, observation, e := loadContinuation(ctx, tx, tenant, i.SessionID)
 			if e != nil || workspaceState != "ATTACHED" || attachment != string(resumed.AttachmentID) ||
 				resumed.WorkspaceID != a.Scope.WorkspaceID || resumed.WorkspaceGenerationID != workspaceGenerationID ||
 				int64(a.Scope.WorkspaceGeneration) != resumed.WorkspaceGeneration || resumed.ExecutionGeneration+1 != int64(i.Generation) {
@@ -172,7 +173,7 @@ func (s *Store) BeginDemoExecution(ctx context.Context, msg *outbox.Message, i e
 		if _, err = tx.ExecContext(ctx, `INSERT INTO runtime_profile_resolution_snapshots(
 			tenant_id,execution_id,schema_version,profile_name,canonical_resolution,resolution_digest,implementation_reference,
 			implementation_version,implementation_digest,canonical_supported_versions,supported_versions_digest,decision_reason)
-			VALUES($1,$2,1,$3,$4,$5,$6,'1',$7,$8,$9,'LOCAL_DEMO_ADMITTED')`,
+			VALUES($1,$2,1,$3,$4,$5,$6,'1',$7,$8,$9,'RUNTIME_ADMITTED')`,
 			tenant, i.ExecutionID, g.Profile.Name, profile, g.ProfileDigest, g.Profile.Implementation.ProviderProfileRef,
 			g.ImplementationDigest, supported, sandbox.Digest(supported)); err != nil {
 			return err
@@ -181,16 +182,16 @@ func (s *Store) BeginDemoExecution(ctx context.Context, msg *outbox.Message, i e
 			WHERE tenant_id=$1 AND workspace_id=$2`, tenant, a.Scope.WorkspaceID, sbid, now); err != nil {
 			return err
 		}
-		out = DemoExecution{g, scope, input, i.GrantDigest, a, request.ArtifactDigest, workspaceGenerationID, checkpointID}
-		return markDemoDelivered(ctx, r, msg, now)
+		out = ExecutionMaterialization{g, scope, input, i.GrantDigest, a, request.ArtifactDigest, request.ArtifactFile, workspaceGenerationID, checkpointID}
+		return markWorkDelivered(ctx, r, msg, now)
 	})
 	return out, err
 }
 
-// CheckDemoContinuation is called during local admission for a second turn.
+// CheckContinuation is called during local admission for a second turn.
 // The signed resume was already committed by SES-006 and the separate probe
 // was confirmed removed. Its grant-free receipt authorizes no model traffic.
-func CheckDemoContinuation(ctx context.Context, r persistence.Repositories, req authority.Request) error {
+func CheckContinuation(ctx context.Context, r persistence.Repositories, req authority.Request) error {
 	if req.Generation == 1 {
 		return nil
 	}
@@ -201,14 +202,14 @@ func CheckDemoContinuation(ctx context.Context, r persistence.Repositories, req 
 	if !ok {
 		return authority.ErrDenied
 	}
-	_, _, err := loadDemoContinuation(ctx, repo.tx, repo.tenantID, req.SessionID)
+	_, _, err := loadContinuation(ctx, repo.tx, repo.tenantID, req.SessionID)
 	if err != nil {
 		return authority.ErrConflict
 	}
 	return nil
 }
 
-func loadDemoContinuation(ctx context.Context, tx *sql.Tx, tenant, sid primitives.ID) (sessions.ResumeIntent, sessions.ResumeObservation, error) {
+func loadContinuation(ctx context.Context, tx *sql.Tx, tenant, sid primitives.ID) (sessions.ResumeIntent, sessions.ResumeObservation, error) {
 	var i sessions.ResumeIntent
 	var o sessions.ResumeObservation
 	var intent, observation []byte
@@ -226,7 +227,7 @@ func loadDemoContinuation(ctx context.Context, tx *sql.Tx, tenant, sid primitive
 	return i, o, nil
 }
 
-func markDemoDelivered(ctx context.Context, r persistence.Repositories, msg *outbox.Message, now time.Time) error {
+func markWorkDelivered(ctx context.Context, r persistence.Repositories, msg *outbox.Message, now time.Time) error {
 	owner, fence := msg.OwnerID(), msg.ClaimFence()
 	if err := msg.MarkDelivered(owner, fence, now); err != nil {
 		return err
@@ -242,7 +243,7 @@ func advanceAttempt(ctx context.Context, r persistence.Repositories, a *attempt.
 	return r.Attempts().Update(ctx, a, version)
 }
 
-func failQueuedDemo(ctx context.Context, r persistence.Repositories, msg *outbox.Message, e *execution.Execution, s *session.Session, g authority.Grant, now time.Time) error {
+func failQueuedExecution(ctx context.Context, r persistence.Repositories, msg *outbox.Message, e *execution.Execution, s *session.Session, g authority.Grant, now time.Time) error {
 	payload := []byte(`{"reason_code":"LOCAL_GRANT_EXPIRED_BEFORE_START"}`)
 	if g.External != nil {
 		payload = []byte(`{"reason_code":"GOVERNED_RUN_EXPIRED_BEFORE_START"}`)
@@ -259,16 +260,16 @@ func failQueuedDemo(ctx context.Context, r persistence.Repositories, msg *outbox
 			return err
 		}
 	}
-	if err := finishDemoSession(ctx, r, s, e.ID(), session.Idle, now); err != nil {
+	if err := finishSession(ctx, r, s, e.ID(), session.Idle, now); err != nil {
 		return err
 	}
-	if err := appendDemoEvent(ctx, r, g.TenantID, s.ID(), e.ID(), "", e.StateVersion(), "execution.failed", runtimeevent.SourceAgentRuntime, runtimeevent.Internal, payload, now); err != nil {
+	if err := appendRuntimeEvent(ctx, r, g.TenantID, s.ID(), e.ID(), "", e.StateVersion(), "execution.failed", runtimeevent.SourceAgentRuntime, runtimeevent.Internal, payload, now); err != nil {
 		return err
 	}
-	return markDemoDelivered(ctx, r, msg, now)
+	return markWorkDelivered(ctx, r, msg, now)
 }
 
-func finishDemoSession(ctx context.Context, r persistence.Repositories, s *session.Session, eid primitives.ID, next session.State, now time.Time) error {
+func finishSession(ctx context.Context, r persistence.Repositories, s *session.Session, eid primitives.ID, next session.State, now time.Time) error {
 	version := s.StateVersion()
 	if err := s.Transition(next, version, now); err != nil {
 		return err
@@ -276,16 +277,16 @@ func finishDemoSession(ctx context.Context, r persistence.Repositories, s *sessi
 	res, err := r.(*repositories).tx.ExecContext(ctx, `UPDATE sessions SET state=$4,state_version=$5,current_execution_id=NULL,
 		recovery_state=$6,updated_at=$7 WHERE tenant_id=$1 AND session_id=$2 AND state_version=$3 AND current_execution_id=$8`,
 		s.TenantID(), s.ID(), version, s.State(), s.StateVersion(), nullString(string(s.RecoveryState())), now, eid)
-	if err = affected("finish local demo Session", res, err); err != nil {
+	if err = affected("finish runtime Session", res, err); err != nil {
 		return err
 	}
 	payload, _ := json.Marshal(map[string]any{"state": s.State(), "execution_generation": s.ExecutionGeneration()})
-	return appendDemoEvent(ctx, r, s.TenantID(), s.ID(), "", "", s.StateVersion(), "session.state_changed", runtimeevent.SourceAgentRuntime, runtimeevent.Internal, payload, now)
+	return appendRuntimeEvent(ctx, r, s.TenantID(), s.ID(), "", "", s.StateVersion(), "session.state_changed", runtimeevent.SourceAgentRuntime, runtimeevent.Internal, payload, now)
 }
 
-// RecordDemoTurnEvent reevaluates the authoritative fence under the event
+// RecordTurnEvent reevaluates the authoritative fence under the event
 // transaction. Frames reached it only after authenticated transport validation.
-func (s *Store) RecordDemoTurnEvent(ctx context.Context, scope sandbox.Scope, kind runtimeevent.Type, payload []byte, now time.Time) error {
+func (s *Store) RecordTurnEvent(ctx context.Context, scope sandbox.Scope, kind runtimeevent.Type, payload []byte, now time.Time) error {
 	return s.WithinTransaction(ctx, scope.TenantID, func(ctx context.Context, r persistence.Repositories) error {
 		tx := r.(*repositories).tx
 		b, _, err := readSandboxBinding(ctx, tx, scope.TenantID, scope.SandboxID, false)
@@ -327,13 +328,13 @@ func (s *Store) RecordDemoTurnEvent(ctx context.Context, scope sandbox.Scope, ki
 		default:
 			return persistence.ErrConflict
 		}
-		return appendDemoEvent(ctx, r, scope.TenantID, scope.SessionID, scope.ExecutionID, scope.AttemptID, e.StateVersion(), kind, source, classification, payload, now)
+		return appendRuntimeEvent(ctx, r, scope.TenantID, scope.SessionID, scope.ExecutionID, scope.AttemptID, e.StateVersion(), kind, source, classification, payload, now)
 	})
 }
 
-// FinishDemoExecution commits a terminal result and cleanup intent. On an
+// FinishExecutionMaterialization commits a terminal result and cleanup intent. On an
 // unresolved stop, retain the writer reservation and fence the Session.
-func (s *Store) FinishDemoExecution(ctx context.Context, w DemoExecution, success, stopped, keepForSuspend bool, reason string, usage *json.RawMessage, now time.Time) error {
+func (s *Store) FinishExecutionMaterialization(ctx context.Context, w ExecutionMaterialization, success, stopped, keepForSuspend bool, reason string, usage *json.RawMessage, now time.Time) error {
 	b := w.Scope
 	return s.WithinTransaction(ctx, b.TenantID, func(ctx context.Context, r persistence.Repositories) error {
 		sess, err := r.Sessions().GetForUpdate(ctx, b.SessionID)
@@ -355,7 +356,7 @@ func (s *Store) FinishDemoExecution(ctx context.Context, w DemoExecution, succes
 			return err
 		}
 		if binding.ProviderReference != "" && !keepForSuspend {
-			if er := scheduleDemoRelease(ctx, r, binding, now); er != nil {
+			if er := scheduleComputeRelease(ctx, r, binding, now); er != nil {
 				return er
 			}
 		}
@@ -383,18 +384,18 @@ func (s *Store) FinishDemoExecution(ctx context.Context, w DemoExecution, succes
 			nextSession = session.Idle
 			update, er := tx.ExecContext(ctx, `UPDATE workspaces SET state='READY',current_attachment_id=NULL,state_version=state_version+1,updated_at=$4
 				WHERE tenant_id=$1 AND workspace_id=$2 AND current_attachment_id=$3 AND state='ATTACHED'`, b.TenantID, w.Attachment.Scope.WorkspaceID, b.SandboxID, now)
-			if er = affected("detach local demo Workspace", update, er); er != nil {
+			if er = affected("detach runtime Workspace", update, er); er != nil {
 				return er
 			}
 		}
-		if err = finishDemoSession(ctx, r, sess, e.ID(), nextSession, now); err != nil {
+		if err = finishSession(ctx, r, sess, e.ID(), nextSession, now); err != nil {
 			return err
 		}
-		return appendDemoEvent(ctx, r, b.TenantID, b.SessionID, e.ID(), a.ID(), e.StateVersion(), event, runtimeevent.SourceAgentRuntime, runtimeevent.Internal, payload, now)
+		return appendRuntimeEvent(ctx, r, b.TenantID, b.SessionID, e.ID(), a.ID(), e.StateVersion(), event, runtimeevent.SourceAgentRuntime, runtimeevent.Internal, payload, now)
 	})
 }
 
-func scheduleDemoRelease(ctx context.Context, r persistence.Repositories, binding sandbox.Binding, now time.Time) error {
+func scheduleComputeRelease(ctx context.Context, r persistence.Repositories, binding sandbox.Binding, now time.Time) error {
 	b := binding.Request.Scope
 	op, err := primitives.NewID(now)
 	if err != nil {
@@ -413,7 +414,7 @@ func scheduleDemoRelease(ctx context.Context, r persistence.Repositories, bindin
 	return queueCompute(ctx, r.(*repositories).tx, b.TenantID, b.SandboxID)
 }
 
-func (s *Store) ScheduleDemoRelease(ctx context.Context, scope sandbox.Scope, now time.Time) error {
+func (s *Store) ScheduleComputeRelease(ctx context.Context, scope sandbox.Scope, now time.Time) error {
 	return s.WithinTransaction(ctx, scope.TenantID, func(ctx context.Context, r persistence.Repositories) error {
 		intent, err := loadCompute(ctx, r.(*repositories).tx, scope.TenantID, scope.SandboxID)
 		if err != nil || intent.Current || intent.Binding.Request.Scope != scope || intent.Binding.ProviderReference == "" {
@@ -422,11 +423,11 @@ func (s *Store) ScheduleDemoRelease(ctx context.Context, scope sandbox.Scope, no
 		if intent.Desired == sandbox.ComputeReleased {
 			return nil
 		}
-		return scheduleDemoRelease(ctx, r, intent.Binding, now)
+		return scheduleComputeRelease(ctx, r, intent.Binding, now)
 	})
 }
 
-func (s *Store) DemoReleaseTargets(ctx context.Context, tenant primitives.ID, now time.Time) ([]primitives.ID, error) {
+func (s *Store) ComputeReleaseTargets(ctx context.Context, tenant primitives.ID, now time.Time) ([]primitives.ID, error) {
 	var ids []primitives.ID
 	err := s.WithinTransaction(ctx, tenant, func(ctx context.Context, r persistence.Repositories) error {
 		items, err := r.Cleanup().ListDue(ctx, now, 16)

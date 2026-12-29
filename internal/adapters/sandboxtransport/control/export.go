@@ -5,28 +5,34 @@ import (
 	"github.com/bdobrica/ThinkPixelAR/internal/adapters/harness/codex"
 )
 
-const DemoExportSchema = "codex-bounded-checkpoint.v1"
-const MaxDemoRollout = 120 << 10
-const MaxDemoWorkspaceFile = 64 << 10
+const CheckpointExportSchema = "codex-bounded-checkpoint.v1"
+const MaxCheckpointRollout = 120 << 10
+const MaxCheckpointWorkspaceFile = 64 << 10
 
-type DemoExport struct {
+type CheckpointExport struct {
 	Workspace []byte             `json:"workspace"`
 	Codex     codex.RestoreState `json:"codex"`
 }
 
-func (DemoExport) String() string     { return "[restricted checkpoint export]" }
-func (e DemoExport) GoString() string { return e.String() }
+// CheckpointRestore is the signed vendor metadata stored with a rollout.
+type CheckpointRestore struct {
+	codex.RestoreState
+	WorkspaceFile string `json:"workspace_file,omitempty"`
+}
 
-func DecodeDemoExport(f *agentdv1.Envelope) (DemoExport, error) {
-	var out DemoExport
+func (CheckpointExport) String() string     { return "[restricted checkpoint export]" }
+func (e CheckpointExport) GoString() string { return e.String() }
+
+func DecodeCheckpointExport(f *agentdv1.Envelope) (CheckpointExport, error) {
+	var out CheckpointExport
 	o := f.GetObservation()
-	if o == nil || o.Kind != agentdv1.Observation_CHECKPOINT_PREPARED || o.PayloadSchema != DemoExportSchema ||
+	if o == nil || o.Kind != agentdv1.Observation_CHECKPOINT_PREPARED || o.PayloadSchema != CheckpointExportSchema ||
 		o.ArtifactReference != "" || len(o.Payload) > 256<<10 || !exactJSON(o.Payload, &out) ||
-		len(out.Workspace) == 0 || len(out.Workspace) > MaxDemoWorkspaceFile || len(out.Codex.Rollout) > MaxDemoRollout {
-		return DemoExport{}, ErrControl
+		len(out.Workspace) == 0 || len(out.Workspace) > MaxCheckpointWorkspaceFile || len(out.Codex.Rollout) > MaxCheckpointRollout {
+		return CheckpointExport{}, ErrControl
 	}
 	if _, err := out.Codex.RestorePath("/workspace"); err != nil {
-		return DemoExport{}, ErrControl
+		return CheckpointExport{}, ErrControl
 	}
 	return out, nil
 }

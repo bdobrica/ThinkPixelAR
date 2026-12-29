@@ -1,8 +1,7 @@
-# Hosting AR ↔ agentd on the homelab
+# Hosting AR ↔ agentd
 
-The optional AR listener and agentd dispatcher implement the bounded transport
-path for local Executions. The Milestone 1 worker admits Executions through the
-loopback API and supplies the materialization and command plan.
+The AR worker builds the materialization and command plan from each admitted
+Execution. Protections apply to both local and ThinkPixelAG authority.
 [ADR-0042](../adr/0042-agentd-binary-hosting-and-homelab-evidence.md) ·
 [Local Milestone 1 configuration](local-milestone-one.md)
 
@@ -18,8 +17,8 @@ loopback API and supplies the materialization and command plan.
    variables described in [Agent Sandbox operations](agent-sandbox.md). The host
    uses the verified HTTPS connection; agentd never receives these credentials.
 4. Prepare the approved blueprint, exact single namespace policy and
-   capability-discovery pin. For the Milestone 1 lane, configure `Demo` so the
-   worker creates each binding and capability plan. The worker persists the local
+   capability-discovery pin. Configure `Execution` so the worker creates each
+   binding and capability plan. The worker persists the
    authority/materialization snapshot and publishes bootstrap using the existing
    [durable coordinator](../adr/0041-agentd-bootstrap-lifecycle-cleanup.md).
    Restarting AR must not register a second snapshot or issue another bootstrap.
@@ -33,41 +32,51 @@ change it through a deliberate AR restart. No environment variable contains a ke
 
 | Field | Required value/source |
 | --- | --- |
-| `Version`, `Mode` | `1`, `"local"`; ThinkPixelAG mode is rejected. |
+| `Version`, `Mode` | `1` with `"local"` or `"thinkpixelag"`, consistent with the Workspace configuration. |
 | `Revision` | Exact SHA-256 revision registered with each materialization. |
 | `ListenAddress` | Dedicated host:port, e.g. `0.0.0.0:8443`. Restrict reachability to the sandbox lane. |
 | `ServerName`, `TrustDomain` | Provisioned DNS/SPIFFE trust names. |
 | `ServerCertificate`, `ServerKey` | Paths to the server's PEM certificate chain and private key. |
 | `ClientCA`, `ClientCAKey` | Paths to the single dedicated issuer PEM certificate and signer. |
 | `EvidenceDirectory` | Private AR-only directory, mode 0700; never Workspace, bootstrap or a sandbox-writable volume. |
-| `Homelab` | Reviewed node name/UID, RuntimeClass UID, and six artifact digests described below. |
+| `Substrate` | Reviewed node name/UID, RuntimeClass UID, and six artifact digests described below. |
 | `Discovery`, `CapabilityDigest` | Reviewed `DiscoveryPin` and expected live capability digest; see `deploy/agent-sandbox/homelab-discovery-pin.json`. |
 | `Tenants` | Explicit UUID allowlist for cleanup; no tenant discovery. |
-| `Bindings` | At most 128 exact binding entries; see below. |
+| `Execution` | Runtime template, exact network policy, bootstrap endpoint and CA, and model gateway configuration. |
 
-A binding entry contains `TenantID`, `SandboxID`, `RequestDigest`, `Blueprint`,
-`NetworkPolicy`, and `Commands`. `Blueprint` is the approved `SandboxBlueprint`
-rendered by the existing coding template, not a copy learned from the live Pod.
-`NetworkPolicy` includes its exact live UID and reviewed spec. Request digest binds
-all profile, runtime, attachment and scope fields. Provider verification compares
-both the saved Sandbox and its owned actual Pod against this resolution.
+Supply `Execution.Template`, `NetworkPolicy` with the exact live UID and spec,
+`Endpoint`, `ServerCA`, `AgentdBuildDigest`, `ModelEndpoint`, `Model`,
+`ModelCAFile`, `GatewayAdminURL`, and `GatewayAdminTokenFile`. Use the same
+model alias the gateway authorizes on each Execution key. Governed mode also
+requires the HTTPS `MCPEndpoint`. The admitted runtime and rendered template
+determine the expected Sandbox and actual Pod. AR binds each command to the
+registered configuration digest, handle, operation ID and deadline and skips
+acknowledged operations on reconnect.
 
-Each optional command has `OperationID`, `ConfigurationDigest`, `HarnessHandle`,
-`Kind` (v1 enum integer: START=1, STOP=2, RESTART=3, INTERRUPT=4, STATUS=5), and
-`Deadline` (UTC RFC 3339 timestamp). Check the enum in
-[agentd.proto](../../api/agentd/v1/agentd.proto) when preparing a plan. Reuse the
-persisted materialization's handle/digest, and assign a fresh operation UUID for a
-new operation. Compute the configuration digest from the typed configuration with
-`agentd.ConfigurationDigest`; hashing pretty-printed file bytes is not equivalent. Commands execute serially with bounded polling. An acknowledged
-operation is not sent again; pending/unknown outcomes require reconciliation.
-Renewal/reconnect stops local work and does not implicitly restart an acknowledged
-START. A later restart needs an explicitly authorized new operation.
-
-Without `THINKPIXELAR_AGENTD_CONFIG_FILE`, AR retains HTTP-only startup. With it,
-invalid configuration/dependencies fail startup with a fixed diagnostic. Listener,
+Without the Workspace and listener configurations, AR retains HTTP-only startup.
+Invalid configuration or dependencies fail startup with a fixed diagnostic. Listener,
 HTTP server and cleanup worker share the signal lifetime. The worker sweeps each
 configured tenant every five seconds, with a five-second per-pass budget and a
 32-record batch. Stream acceptance requests cleanup durably; cleanup is not a new grant.
+
+## Tool credential handoff
+
+Set `Governed.ToolCredentialDirectory` in the protected Workspace
+configuration to an absolute, operator-controlled mode `0700` directory. Run
+the tool credential provisioner outside AR with access to this directory. AR
+atomically publishes `<attempt-id>/request.json` containing `run_id`,
+`attempt_id`, `tenant_id`, `subject_id`, `agent_id`, `version_digest`,
+`worker_id`, `policy_version`, and `deadline_at` (UTC RFC 3339). The policy
+version is the AG admission version. The provisioner and TG verify current
+authority independently.
+
+The provisioner writes a mode `0600` file with the exact scoped bearer bytes
+and atomically renames it to `<attempt-id>/token`. Use no terminating newline.
+AR waits within the Run deadline and the configured credential wait, consumes
+and unlinks the bearer, and sends it via authenticated agentd START. Only the
+external provisioner receives TG's provisioning credentials. Treat disappearance
+of the attempt directory as a cleanup signal and enforce expiry and terminal
+Run cleanup independently in case the controller stops.
 
 ## Prepare agentd bootstrap
 
@@ -93,7 +102,7 @@ content until an adapter supplies a schema-aware sanitizer.
 ## Trusted homelab evidence publication
 
 The [local homelab collector](../../test/security/publish-homelab-evidence.py)
-reads the demo's credential-free acquisition records and atomically publishes
+reads the credential-free acquisition records and atomically publishes
 short-lived receipts after the live checks. Secure admission requires a
 running collector and fresh measurements for the exact Pod.
 [Local Milestone 1 configuration](local-milestone-one.md)

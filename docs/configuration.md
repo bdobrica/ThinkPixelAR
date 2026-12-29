@@ -77,7 +77,38 @@ process environments must not be logged. This supports, but does not replace,
 the recursive logging redaction required by ENG-005 and the normative
 [data-classification contract](security/data-classification.md).
 
-## Local API authentication for the standalone demo
+## Runtime settings
+
+The optional `runtime` object accepts the settings below. Environment values
+override file values. Restart AR to apply changes to new operations. Use a
+protected operator file for each configured path and provide both paths to enable
+the Workspace and Execution workers. Durations use Go duration strings in whole
+milliseconds with a minimum of one second.
+
+| JSON field under `runtime` | Environment override | Default / maximum |
+| --- | --- | --- |
+| `workspace_config_file` | `THINKPIXELAR_RUNTIME_CONFIG_FILE` | Unset |
+| `agentd_config_file` | `THINKPIXELAR_AGENTD_CONFIG_FILE` | Unset |
+| `provision_timeout` | `THINKPIXELAR_PROVISION_TIMEOUT` | `30s` / `5m` |
+| `storage_timeout` | `THINKPIXELAR_STORAGE_TIMEOUT` | `10s` / `1m` |
+| `finalize_timeout` | `THINKPIXELAR_FINALIZE_TIMEOUT` | `30s` / `2m` |
+| `checkpoint_timeout` | `THINKPIXELAR_CHECKPOINT_TIMEOUT` | `2m` / `5m` |
+| `turn_timeout` | `THINKPIXELAR_TURN_TIMEOUT` | `4m` / `10m` |
+| `harness_start_timeout` | `THINKPIXELAR_HARNESS_START_TIMEOUT` | `18s` / `1m`, also limited by Pod termination grace |
+| `ag_request_timeout` | `THINKPIXELAR_AG_REQUEST_TIMEOUT` | `10s` / `1m` |
+| `mint_timeout` | `THINKPIXELAR_LLMGW_MINT_TIMEOUT` | `25s` / `1m` |
+| `revoke_timeout` | `THINKPIXELAR_LLMGW_REVOKE_TIMEOUT` | `18s` / `1m` |
+| `tool_credential_wait` | `THINKPIXELAR_TOOL_CREDENTIAL_WAIT` | `75s` / `5m` |
+| `mcp_request_timeout` | `TPTG_MCP_REQUEST_TIMEOUT` | `10s` / `2m` |
+| `mcp_framing_timeout` | `TPTG_MCP_FRAMING_TIMEOUT` | `5s` / `2m` |
+| `mcp_setup_timeout` | `TPTG_MCP_SETUP_TIMEOUT` | `5s` / `2m` |
+
+Set the MCP dispatch budget to the same value in AR and TG. The Codex tool
+budget covers dispatch, framing, setup, and result delivery. Allow finalization
+enough time for an AG request and the subsequent storage commit. The approved
+Run deadline and current lease continue to bound authorized activity.
+
+## Local API authentication for development
 
 `API-002` supplies one explicitly configured local caller. It requires the
 `development` or `test` environment and a literal loopback listener (`127.0.0.1`

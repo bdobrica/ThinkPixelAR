@@ -18,11 +18,11 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func (p *Processes) stopWithDemoExport(ctx context.Context, id primitives.ID) ([]byte, error) {
+func (p *Processes) stopWithCheckpointExport(ctx context.Context, id primitives.ID) ([]byte, error) {
 	var child *child
 	_, err := p.operation(ctx, p.stopBudget(), func(ctx context.Context) (primitives.ID, error) {
 		child = p.current
-		if child == nil || child.id != id || !p.demoExport {
+		if child == nil || child.id != id || !p.checkpointExport {
 			return "", ErrCheckpoint
 		}
 		child.exportRequested.Store(true)
@@ -39,10 +39,10 @@ func (p *Processes) stopWithDemoExport(ctx context.Context, id primitives.ID) ([
 	return raw, nil
 }
 
-// exportDemoState runs after the supervised process group is reaped and before
-// its disposable home is removed. Only the fixed Workspace file and one pinned
+// exportCheckpoint runs after the supervised process group is reaped and before
+// its disposable home is removed. Only the approved Workspace file and one pinned
 // Codex rollout are eligible. No archive, credential, config or home is copied.
-func (c *child) exportDemoState() ([]byte, error) {
+func (c *child) exportCheckpoint() ([]byte, error) {
 	if !codex.ValidThreadID(c.threadID) || c.codexHome == "" || c.modelKey == "" {
 		return nil, ErrCheckpoint
 	}
@@ -51,11 +51,12 @@ func (c *child) exportDemoState() ([]byte, error) {
 		return nil, ErrCheckpoint
 	}
 	defer work.Close()
+	name, _ := workspace.ArtifactFilename(c.owner.workspaceFile)
 	entries, err := fs.ReadDir(work.FS(), ".")
-	if err != nil || len(entries) != 1 || entries[0].Name() != "context.txt" || !entries[0].Type().IsRegular() {
+	if err != nil || len(entries) != 1 || entries[0].Name() != name || !entries[0].Type().IsRegular() {
 		return nil, fmt.Errorf("%w: unexpected workspace contents", ErrCheckpoint)
 	}
-	content, err := readDemoFile(work, "context.txt", control.MaxDemoWorkspaceFile)
+	content, err := readCheckpointFile(work, name, control.MaxCheckpointWorkspaceFile)
 	if err != nil {
 		return nil, err
 	}
@@ -69,7 +70,7 @@ func (c *child) exportDemoState() ([]byte, error) {
 	if err != nil || len(files) != 1 {
 		return nil, fmt.Errorf("%w: expected one rollout", ErrCheckpoint)
 	}
-	raw, err := readDemoFile(home, files[0], control.MaxDemoRollout)
+	raw, err := readCheckpointFile(home, files[0], control.MaxCheckpointRollout)
 	if err != nil {
 		return nil, err
 	}
@@ -84,10 +85,10 @@ func (c *child) exportDemoState() ([]byte, error) {
 	if _, err := state.RestorePath(c.owner.config.WorkingDirectory); err != nil {
 		return nil, fmt.Errorf("%w: rollout identity rejected", ErrCheckpoint)
 	}
-	return json.Marshal(control.DemoExport{Workspace: content, Codex: state})
+	return json.Marshal(control.CheckpointExport{Workspace: content, Codex: state})
 }
 
-func readDemoFile(root *os.Root, name string, limit int64) ([]byte, error) {
+func readCheckpointFile(root *os.Root, name string, limit int64) ([]byte, error) {
 	f, err := root.OpenFile(name, os.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW, 0)
 	if err != nil {
 		return nil, ErrCheckpoint
@@ -105,7 +106,7 @@ func readDemoFile(root *os.Root, name string, limit int64) ([]byte, error) {
 	return b, nil
 }
 
-func newProcessesWithDemoResume(c Config) (*Processes, error) {
+func newProcessesWithRestore(c Config) (*Processes, error) {
 	if c.Validate() != nil || c.Restore == nil {
 		return nil, ErrConfig
 	}
@@ -119,13 +120,14 @@ func newProcessesWithDemoResume(c Config) (*Processes, error) {
 		return nil, ErrCheckpoint
 	}
 	defer work.Close()
-	buffer, err := readDemoFile(work, "context.txt", control.MaxDemoWorkspaceFile)
+	name, _ := workspace.ArtifactFilename(c.WorkspaceFile)
+	buffer, err := readCheckpointFile(work, name, control.MaxCheckpointWorkspaceFile)
 	if err != nil || workspace.EvidenceDigest(buffer) != c.Restore.WorkspaceDigest {
 		clear(buffer)
 		return nil, ErrCheckpoint
 	}
 	clear(buffer)
-	raw, err := readDemoFile(state, "rollout.jsonl", control.MaxDemoRollout)
+	raw, err := readCheckpointFile(state, "rollout.jsonl", control.MaxCheckpointRollout)
 	if err != nil {
 		return nil, err
 	}

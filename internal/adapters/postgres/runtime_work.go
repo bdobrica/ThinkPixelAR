@@ -14,8 +14,8 @@ import (
 	"github.com/bdobrica/ThinkPixelAR/internal/primitives"
 )
 
-// ClaimDemoWork leaves topics owned by other workers untouched.
-func (s *Store) ClaimDemoWork(ctx context.Context, tenant, owner primitives.ID, topic string, now, expires time.Time) (*outbox.Message, error) {
+// ClaimRuntimeWork leaves topics owned by other workers untouched.
+func (s *Store) ClaimRuntimeWork(ctx context.Context, tenant, owner primitives.ID, topic string, now, expires time.Time) (*outbox.Message, error) {
 	var message *outbox.Message
 	err := s.WithinTransaction(ctx, tenant, func(ctx context.Context, repo persistence.Repositories) error {
 		out, err := repo.Outbox().(*outboxRepository).claimAvailable(ctx, owner, now, expires, 1, &topic)
@@ -27,9 +27,9 @@ func (s *Store) ClaimDemoWork(ctx context.Context, tenant, owner primitives.ID, 
 	return message, err
 }
 
-// PublishDemoReady commits the observed WSP-002 boundary, event and outbox
+// PublishWorkspaceReady commits the observed WSP-002 boundary, event and outbox
 // acknowledgement together. The storage verifier runs before this.
-func (s *Store) PublishDemoReady(ctx context.Context, msg *outbox.Message, i sessions.ProvisioningIntent, b session.RuntimeBinding, req workspace.CreateRequest, now time.Time) error {
+func (s *Store) PublishWorkspaceReady(ctx context.Context, msg *outbox.Message, i sessions.ProvisioningIntent, b session.RuntimeBinding, req workspace.CreateRequest, now time.Time) error {
 	return s.WithinTransaction(ctx, msg.TenantID(), func(ctx context.Context, repo persistence.Repositories) error {
 		row, err := repo.Sessions().GetForUpdate(ctx, i.SessionID)
 		if err != nil {
@@ -62,7 +62,7 @@ func (s *Store) PublishDemoReady(ctx context.Context, msg *outbox.Message, i ses
 			return err
 		}
 		payload, _ := json.Marshal(map[string]any{"state": row.State(), "execution_generation": row.ExecutionGeneration()})
-		if err = appendDemoEvent(ctx, repo, row.TenantID(), row.ID(), "", "", row.StateVersion(), "session.state_changed", runtimeevent.SourceAgentRuntime, runtimeevent.Internal, payload, now); err != nil {
+		if err = appendRuntimeEvent(ctx, repo, row.TenantID(), row.ID(), "", "", row.StateVersion(), "session.state_changed", runtimeevent.SourceAgentRuntime, runtimeevent.Internal, payload, now); err != nil {
 			return err
 		}
 		owner, fence := msg.OwnerID(), msg.ClaimFence()
@@ -73,7 +73,7 @@ func (s *Store) PublishDemoReady(ctx context.Context, msg *outbox.Message, i ses
 	})
 }
 
-func appendDemoEvent(ctx context.Context, repo persistence.Repositories, tenant, sid, eid, aid primitives.ID, version uint64, kind runtimeevent.Type, source runtimeevent.Source, classification runtimeevent.Classification, payload []byte, now time.Time) error {
+func appendRuntimeEvent(ctx context.Context, repo persistence.Repositories, tenant, sid, eid, aid primitives.ID, version uint64, kind runtimeevent.Type, source runtimeevent.Source, classification runtimeevent.Classification, payload []byte, now time.Time) error {
 	seq, err := repo.RuntimeEvents().NextSequence(ctx, sid)
 	if err != nil {
 		return err
@@ -89,7 +89,7 @@ func appendDemoEvent(ctx context.Context, repo persistence.Repositories, tenant,
 	return repo.RuntimeEvents().Append(ctx, event)
 }
 
-func (s *Store) RetryDemoWork(ctx context.Context, msg *outbox.Message, now time.Time) error {
+func (s *Store) RetryRuntimeWork(ctx context.Context, msg *outbox.Message, now time.Time) error {
 	fence := msg.ClaimFence()
 	if err := msg.Retry(msg.OwnerID(), fence, now.Add(2*time.Second), "DEMO_WORK_PENDING", now); err != nil {
 		return err
@@ -99,7 +99,7 @@ func (s *Store) RetryDemoWork(ctx context.Context, msg *outbox.Message, now time
 	})
 }
 
-func (s *Store) CheckDemoWorkspace(ctx context.Context, t primitives.ID, i sessions.ProvisioningIntent, expected session.RuntimeBinding) error {
+func (s *Store) CheckProvisioningWorkspace(ctx context.Context, t primitives.ID, i sessions.ProvisioningIntent, expected session.RuntimeBinding) error {
 	return s.WithinTransaction(ctx, t, func(ctx context.Context, repo persistence.Repositories) error {
 		row, err := repo.Sessions().Get(ctx, i.SessionID)
 		if err != nil {

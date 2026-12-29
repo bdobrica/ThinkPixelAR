@@ -45,8 +45,11 @@ func TestConfigRejectsInvalidInput(t *testing.T) {
 		"workspace exe": func(c map[string]any) { c["harness"].(map[string]any)["argv"] = []string{"/workspace/tool"} },
 		"cwd":           func(c map[string]any) { c["harness"].(map[string]any)["working_directory"] = "/workspace/../state" },
 		"timeout":       func(c map[string]any) { c["harness"].(map[string]any)["kill_wait_ms"] = 0 },
-		"limit":         func(c map[string]any) { c["limits"].(map[string]any)["buffered_bytes"] = 16777217 },
-		"binding":       func(c map[string]any) { c["binding"].(map[string]any)["attempt_id"] = "CANARY" },
+		"MCP timeout without MCP": func(c map[string]any) {
+			c["mcp_request_timeout_ms"] = 40000
+		},
+		"limit":   func(c map[string]any) { c["limits"].(map[string]any)["buffered_bytes"] = 16777217 },
+		"binding": func(c map[string]any) { c["binding"].(map[string]any)["attempt_id"] = "CANARY" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			var c map[string]any
@@ -111,6 +114,14 @@ func TestConfigRoundTripsRestorePin(t *testing.T) {
 	c.Capabilities = append(c.Capabilities, "codex-thread.v1", "codex-turn.v1", "execution-model-key.v1")
 	c.RequiredCapabilities = append(c.RequiredCapabilities, "codex-thread.v1", "codex-turn.v1", "execution-model-key.v1")
 	c.ModelEndpoint = "https://gateway.example.invalid:8443/v1"
+	c.Model = "approved-codex-model"
+	c.MCPEndpoint = "https://tg.example.invalid:8443/mcp"
+	c.MCPRequestTimeoutMS = 40000
+	c.MCPFramingTimeoutMS = 8000
+	c.MCPSetupTimeoutMS = 6000
+	c.WorkspaceFile = "review.md"
+	c.Capabilities = append(c.Capabilities, "execution-mcp-key.v1")
+	c.RequiredCapabilities = append(c.RequiredCapabilities, "execution-mcp-key.v1")
 	c.Restore = &RestorePin{
 		ThreadID:        "01950000-0000-7000-8000-000000000099",
 		RolloutSHA256:   strings.Repeat("a", 64),
@@ -126,5 +137,9 @@ func TestConfigRoundTripsRestorePin(t *testing.T) {
 	}
 	if got.Restore == nil || *got.Restore != *c.Restore {
 		t.Fatalf("restore pin mismatch: got %+v want %+v", got.Restore, c.Restore)
+	}
+	if got.Model != c.Model || got.WorkspaceFile != c.WorkspaceFile || got.MCPRequestTimeoutMS != 40000 ||
+		got.MCPFramingTimeoutMS != 8000 || got.MCPSetupTimeoutMS != 6000 {
+		t.Fatal("runtime settings did not survive bootstrap serialization")
 	}
 }

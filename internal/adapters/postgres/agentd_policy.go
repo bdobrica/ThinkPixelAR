@@ -32,7 +32,7 @@ type AgentdMaterialization struct {
 	HarnessNegotiationDigest                                 string
 	ExecuteOperationID, ExecuteDigest                        string // Trusted input identity/digest; no prompt content.
 	ModelStartOperationID, ModelStartDigest                  string // START identity and digest only, never the key.
-	DemoStopOperationID                                      string `json:",omitempty"`
+	CheckpointStopOperationID                                string `json:",omitempty"`
 	Deadline, BootstrapDeadline                              time.Time
 }
 
@@ -110,8 +110,8 @@ func (p *AgentdPolicy) validate(ctx context.Context, tx *sql.Tx, b sandbox.Bindi
 	} else if m.ModelStartOperationID != "" || m.ModelStartDigest != "" {
 		return ErrAgentdPolicy
 	}
-	if c.DemoExport {
-		if _, err := primitives.ParseID(m.DemoStopOperationID); err != nil {
+	if c.CheckpointExport {
+		if _, err := primitives.ParseID(m.CheckpointStopOperationID); err != nil {
 			return ErrAgentdPolicy
 		}
 	}
@@ -321,7 +321,7 @@ func (p *AgentdPolicy) AuthorizeFrame(ctx context.Context, i sandbox.ComputeInte
 				return ErrAgentdPolicy
 			}
 			if f.GetObservation() != nil {
-				if f.GetObservation().PayloadSchema == control.DemoExportSchema {
+				if f.GetObservation().PayloadSchema == control.CheckpointExportSchema {
 					if outcome != "PENDING" {
 						return ErrAgentdPolicy
 					}
@@ -414,12 +414,12 @@ func policyFrame(f *agentdv1.Envelope, m AgentdMaterialization) (string, error) 
 		}
 		return "AGENTD", nil
 	}
-	if o := f.GetObservation(); o != nil && o.PayloadSchema == control.DemoExportSchema {
-		if !m.Config.DemoExport || f.HarnessHandle != m.HarnessHandle || f.OperationId != m.DemoStopOperationID ||
+	if o := f.GetObservation(); o != nil && o.PayloadSchema == control.CheckpointExportSchema {
+		if !m.Config.CheckpointExport || f.HarnessHandle != m.HarnessHandle || f.OperationId != m.CheckpointStopOperationID ||
 			f.RequestDigest != control.Digest(agentdv1.Command_STOP, agentd.ConfigurationDigest(m.Config), m.HarnessHandle) {
 			return "", ErrAgentdPolicy
 		}
-		if _, err := control.DecodeDemoExport(f); err != nil {
+		if _, err := control.DecodeCheckpointExport(f); err != nil {
 			return "", ErrAgentdPolicy
 		}
 		return "AGENTD", nil

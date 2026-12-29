@@ -28,6 +28,7 @@ import (
 	"github.com/bdobrica/ThinkPixelAR/internal/app/agentdbootstrap"
 	"github.com/bdobrica/ThinkPixelAR/internal/app/agentdserver"
 	"github.com/bdobrica/ThinkPixelAR/internal/app/reconciliation"
+	"github.com/bdobrica/ThinkPixelAR/internal/config"
 	"github.com/bdobrica/ThinkPixelAR/internal/domain/runtimeevent"
 	"github.com/bdobrica/ThinkPixelAR/internal/domain/runtimeprofile"
 	"github.com/bdobrica/ThinkPixelAR/internal/ports/harness"
@@ -38,18 +39,17 @@ import (
 	networking "k8s.io/api/networking/v1"
 )
 
-// DemoConfig enables the single local Codex lane. All destinations and image,
-// runtime, network and CA qualification come from protected operator input.
-type DemoConfig struct {
+// ExecutionConfig pins runtime destinations, network policy and model access.
+type ExecutionConfig struct {
 	Endpoint, ServerCA, AgentdBuildDigest                              string
 	ModelEndpoint, ModelCAFile, GatewayAdminURL, GatewayAdminTokenFile string
-	MCPEndpoint                                                        string
+	Model, MCPEndpoint                                                 string
 	Template                                                           agentsandbox.CodingTemplateConfig
 	NetworkPolicy                                                      *networking.NetworkPolicy
 }
 
-type demoLane struct {
-	config     DemoConfig
+type executionRuntime struct {
+	config     ExecutionConfig
 	host       Config
 	connection kube.Connection
 	serverCA   []byte
@@ -60,6 +60,8 @@ type demoLane struct {
 	provider   *agentsandbox.KubernetesAgentSandboxProvider
 	policy     *postgres.AgentdPolicy
 	cleanup    *reconciliation.Compute
+
+	settings config.RuntimeSettings
 
 	mu     sync.Mutex
 	active map[primitives.ID]*liveTurn
@@ -73,7 +75,7 @@ type liveTurn struct {
 	terminal       chan TurnResult
 	started, ended bool
 	usage          json.RawMessage
-	export         *control.DemoExport
+	export         *control.CheckpointExport
 	artifactDigest string
 	threadID       string
 	start          func(context.Context) error
@@ -83,10 +85,10 @@ type TurnResult struct {
 	Completed, Stopped bool
 	Reason             string
 	Usage              *json.RawMessage
-	Export             *control.DemoExport
+	Export             *control.CheckpointExport
 }
 
-func (l *demoLane) observeThread(f *agentdv1.Envelope) error {
+func (l *executionRuntime) observeThread(f *agentdv1.Envelope) error {
 	value, err := control.ThreadObservation(f)
 	if err != nil {
 		return err
@@ -95,7 +97,7 @@ func (l *demoLane) observeThread(f *agentdv1.Envelope) error {
 	defer l.mu.Unlock()
 	t := l.active[primitives.ID(f.Binding.SandboxBindingId)]
 	if t == nil {
-		return nil // The static listener can still host an operator binding.
+		return ErrHost
 	}
 	if t.binding.TenantID != primitives.ID(f.Binding.TenantId) || t.threadID != "" && t.threadID != value.ThreadID {
 		return ErrHost
@@ -104,8 +106,8 @@ func (l *demoLane) observeThread(f *agentdv1.Envelope) error {
 	return nil
 }
 
-func (l *demoLane) observeExport(ctx context.Context, f *agentdv1.Envelope) error {
-	export, err := control.DecodeDemoExport(f)
+func (l *executionRuntime) observeExport(ctx context.Context, f *agentdv1.Envelope) error {
+	export, err := control.DecodeCheckpointExport(f)
 	if err != nil {
 		return err
 	}
@@ -126,8 +128,8 @@ func (l *demoLane) observeExport(ctx context.Context, f *agentdv1.Envelope) erro
 	return nil
 }
 
-func newDemoLane(c Config, conn kube.Connection) (*demoLane, error) {
-	d := *c.Demo
+func newExecutionRuntime(c Config, conn kube.Connection, settings config.RuntimeSettings) (*executionRuntime, error) {
+	d := *c.Execution
 	if d.NetworkPolicy == nil || d.NetworkPolicy.Namespace != conn.Namespace || d.Template.CapabilityDigest != c.CapabilityDigest ||
 		d.Template.RuntimeClass != c.Substrate.RuntimeClass ||
 		d.Template.ScratchStorageClass == "" || d.Template.TempBytes != c.Substrate.ScratchBytes ||
@@ -145,7 +147,7 @@ func newDemoLane(c Config, conn kube.Connection) (*demoLane, error) {
 		return nil, err
 	}
 	defer clear(raw)
-	keys, err := llmgw.NewKeys(d.GatewayAdminURL, "gpt-6-luna", string(bytes.TrimSpace(raw)))
+	keys, err := llmgw.NewKeysWithTimeouts(d.GatewayAdminURL, d.Model, string(bytes.TrimSpace(raw)), settings.MintTimeout.Duration(), settings.RevokeTimeout.Duration())
 	if err != nil {
 		return nil, err
 	}
@@ -156,12 +158,11 @@ func newDemoLane(c Config, conn kube.Connection) (*demoLane, error) {
 			return nil, err
 		}
 	}
-	return &demoLane{config: d, host: c, connection: conn, serverCA: ca, modelCA: string(modelCA), keys: keys, active: map[primitives.ID]*liveTurn{}}, nil
+	return &executionRuntime{config: d, host: c, connection: conn, serverCA: ca, modelCA: string(modelCA), keys: keys,
+		settings: settings, active: map[primitives.ID]*liveTurn{}}, nil
 }
 
-func (h *Host) DemoEnabled() bool { return h != nil && h.demo != nil }
-
-func (l *demoLane) lookup(r sandbox.AcquireRequest) (Binding, bool) {
+func (l *executionRuntime) lookup(r sandbox.AcquireRequest) (Binding, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	turn := l.active[r.Scope.SandboxID]
@@ -172,7 +173,7 @@ func (l *demoLane) lookup(r sandbox.AcquireRequest) (Binding, bool) {
 }
 
 type waitForEvidence struct {
-	lane *demoLane
+	lane *executionRuntime
 	next *agentdadmission.Service
 }
 
@@ -181,21 +182,21 @@ func (w waitForEvidence) Admit(ctx context.Context, p transport.Peer, proof []by
 		id := p.Identity
 		w.lane.mu.Lock()
 		t := w.lane.active[id.SandboxID]
-		isDemo := t != nil && t.binding.TenantID == id.TenantID
+		isActive := t != nil && t.binding.TenantID == id.TenantID
 		w.lane.mu.Unlock()
-		if isDemo {
+		if isActive {
 			return w.next.AdmitWaitingForEvidence(ctx, p, proof)
 		}
 	}
 	return w.next.Admit(ctx, p, proof)
 }
 
-func (l *demoLane) isAcquiring(r sandbox.AcquireRequest) bool {
+func (l *executionRuntime) isAcquiring(r sandbox.AcquireRequest) bool {
 	_, ok := l.lookup(r)
 	return ok
 }
 
-func (l *demoLane) plan(id transport.Identity) ([]agentdserver.Command, error) {
+func (l *executionRuntime) plan(id transport.Identity) ([]agentdserver.Command, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	turn := l.active[id.SandboxID]
@@ -211,7 +212,7 @@ func (l *demoLane) plan(id transport.Identity) ([]agentdserver.Command, error) {
 	return plan, nil
 }
 
-func (l *demoLane) startRun(ctx context.Context, id transport.Identity) error {
+func (l *executionRuntime) startRun(ctx context.Context, id transport.Identity) error {
 	l.mu.Lock()
 	turn := l.active[id.SandboxID]
 	l.mu.Unlock()
@@ -221,7 +222,7 @@ func (l *demoLane) startRun(ctx context.Context, id transport.Identity) error {
 	return turn.start(ctx)
 }
 
-func (l *demoLane) observe(ctx context.Context, f *agentdv1.Envelope) error {
+func (l *executionRuntime) observe(ctx context.Context, f *agentdv1.Envelope) error {
 	event, err := control.DecodeTurnEvent(f)
 	if err != nil {
 		return err
@@ -277,12 +278,12 @@ func (l *demoLane) observe(ctx context.Context, f *agentdv1.Envelope) error {
 	return nil
 }
 
-// RunDemoTurn ties one authenticated START and EXECUTE to the reserved Attempt.
+// RunTurn ties one authenticated START and EXECUTE to the reserved Attempt.
 // The return value reports completion only after STOP was acknowledged and the
 // model credential was retired. An uncertain command is never repeated.
-func (h *Host) RunDemoTurn(ctx context.Context, w postgres.DemoExecution, storageDigest string, export bool, restore *agentd.RestorePin, mcpToken []byte, beforeStart func(context.Context) error, record func(context.Context, runtimeevent.Type, []byte) error) (result TurnResult, err error) {
-	l := h.demo
-	result.Reason = "DEMO_MATERIALIZATION_FAILED"
+func (h *Host) RunTurn(ctx context.Context, w postgres.ExecutionMaterialization, storageDigest string, export bool, restore *agentd.RestorePin, mcpToken []byte, beforeStart func(context.Context) error, record func(context.Context, runtimeevent.Type, []byte) error) (result TurnResult, err error) {
+	l := h.execution
+	result.Reason = "MATERIALIZATION_FAILED"
 	if l == nil || record == nil || !slices.Contains(l.host.Tenants, w.Scope.TenantID) ||
 		w.Grant.Profile.Network.Profile != "thinkpixel-only" ||
 		!(w.Grant.Generation == 1 && restore == nil || w.Grant.Generation == 2 && restore != nil && w.RestoreCheckpointID != "") {
@@ -294,7 +295,7 @@ func (h *Host) RunDemoTurn(ctx context.Context, w postgres.DemoExecution, storag
 	// The listener, scoped key, Codex process and Kubernetes shutdown time
 	// all observe the same finite cutoff, inside the existing local grant.
 	deadline := w.Grant.ExpiresAt
-	if limit := time.Now().Add(4 * time.Minute); deadline.After(limit) {
+	if limit := time.Now().Add(l.settings.TurnTimeout.Duration()); deadline.After(limit) {
 		deadline = limit
 	}
 	deadline = deadline.UTC().Truncate(time.Second)
@@ -366,15 +367,21 @@ func (h *Host) RunDemoTurn(ctx context.Context, w postgres.DemoExecution, storag
 		return result, err
 	}
 	caps := []string{control.Capability, "rotation.v1", control.ThreadCapability, control.TurnCapability, control.ModelCapability}
-	c := agentd.Config{Version: 1, ControlDeadlineUnixMS: deadline.UnixMilli(), Endpoint: l.config.Endpoint, ServerName: l.host.ServerName, ModelEndpoint: l.config.ModelEndpoint, ModelCA: l.modelCA, DemoExport: export, Restore: restore,
+	c := agentd.Config{Version: 1, ControlDeadlineUnixMS: deadline.UnixMilli(), Endpoint: l.config.Endpoint, ServerName: l.host.ServerName, ModelEndpoint: l.config.ModelEndpoint, Model: l.config.Model, ModelCA: l.modelCA, CheckpointExport: export, Restore: restore,
 		BuildDigest: l.config.AgentdBuildDigest, AdapterKind: codex.Kind, AdapterDigest: "sha256:" + adapterHash,
 		Binding: &agentdv1.Binding{TenantId: string(scope.TenantID), SessionId: string(scope.SessionID), ExecutionId: string(scope.ExecutionID),
 			AttemptId: string(scope.AttemptID), SandboxBindingId: string(scope.SandboxID), SessionGeneration: scope.Generation},
 		Protocol: &agentdv1.VersionRange{Major: protocol.Major, MaximumMinor: protocol.Minor}, Limits: protocol.HardLimits(),
-		Harness:      agentd.HarnessConfig{Argv: codex.Command(), WorkingDirectory: "/workspace", StartTimeoutMS: 18000, StopGraceMS: 1000, KillWaitMS: 1000},
+		Harness:      agentd.HarnessConfig{Argv: codex.Command(), WorkingDirectory: "/workspace", StartTimeoutMS: uint32(l.settings.HarnessStartTimeout.Duration().Milliseconds()), StopGraceMS: 1000, KillWaitMS: 1000},
 		Capabilities: caps, RequiredCapabilities: caps}
+	if export || restore != nil {
+		c.WorkspaceFile = w.ArtifactFile
+	}
 	if len(mcpToken) != 0 {
 		c.MCPEndpoint = l.config.MCPEndpoint
+		c.MCPRequestTimeoutMS = uint32(l.settings.MCPRequestTimeout.Duration().Milliseconds())
+		c.MCPFramingTimeoutMS = uint32(l.settings.MCPFramingTimeout.Duration().Milliseconds())
+		c.MCPSetupTimeoutMS = uint32(l.settings.MCPSetupTimeout.Duration().Milliseconds())
 		caps = append(caps, control.MCPCapability)
 		c.Capabilities, c.RequiredCapabilities = caps, caps
 	}
@@ -392,7 +399,7 @@ func (h *Host) RunDemoTurn(ctx context.Context, w postgres.DemoExecution, storag
 	if key.ID != "" {
 		defer func() {
 			clear(key.Secret)
-			revoke, stop := context.WithTimeout(context.Background(), 18*time.Second)
+			revoke, stop := context.WithTimeout(context.Background(), l.settings.RevokeTimeout.Duration())
 			defer stop()
 			for range 3 {
 				if l.keys.Revoke(revoke, key.ID) == nil {
@@ -425,7 +432,7 @@ func (h *Host) RunDemoTurn(ctx context.Context, w postgres.DemoExecution, storag
 		ModelStartOperationID: string(start), ModelStartDigest: startDigest,
 		Deadline: deadline, BootstrapDeadline: deadline}
 	if export {
-		snapshot.DemoStopOperationID = string(stop)
+		snapshot.CheckpointStopOperationID = string(stop)
 	}
 	if err = l.policy.Register(ctx, snapshot); err != nil {
 		return result, err
@@ -465,7 +472,7 @@ func (h *Host) RunDemoTurn(ctx context.Context, w postgres.DemoExecution, storag
 	stopDigest := control.Digest(agentdv1.Command_STOP, cfgDigest, handle)
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
-	result.Reason = "DEMO_DISPATCH_UNCONFIRMED"
+	result.Reason = "DISPATCH_UNCONFIRMED"
 	for {
 		select {
 		case <-ctx.Done():
@@ -473,7 +480,7 @@ func (h *Host) RunDemoTurn(ctx context.Context, w postgres.DemoExecution, storag
 		case terminal := <-t.terminal:
 			result = terminal
 		case <-ticker.C:
-			if result.Reason == "DEMO_DISPATCH_UNCONFIRMED" {
+			if result.Reason == "DISPATCH_UNCONFIRMED" {
 				continue
 			}
 			outcome, e := l.policy.CommandOutcome(ctx, scope.TenantID, scope.SandboxID, stop, stopDigest)
@@ -487,7 +494,7 @@ func (h *Host) RunDemoTurn(ctx context.Context, w postgres.DemoExecution, storag
 				l.mu.Unlock()
 				if export && result.Export == nil {
 					result.Completed = false
-					result.Reason = "DEMO_EXPORT_UNCONFIRMED"
+					result.Reason = "CHECKPOINT_EXPORT_UNCONFIRMED"
 					return result, ErrHost
 				}
 				return result, nil
@@ -498,7 +505,7 @@ func (h *Host) RunDemoTurn(ctx context.Context, w postgres.DemoExecution, storag
 
 // The external host collector reads only this credential-free binding. It
 // independently observes the exact Pod before issuing a short-lived receipt.
-func (l *demoLane) publishEvidenceRequest(r sandbox.AcquireRequest, ref string) error {
+func (l *executionRuntime) publishEvidenceRequest(r sandbox.AcquireRequest, ref string) error {
 	path := l.host.EvidenceDirectory
 	raw, err := json.Marshal(sandbox.Binding{Request: r, ProviderReference: ref})
 	if err != nil || ref == "" {
@@ -519,11 +526,8 @@ func (l *demoLane) publishEvidenceRequest(r sandbox.AcquireRequest, ref string) 
 	return nil
 }
 
-func (h *Host) ReconcileDemoRelease(ctx context.Context, tenant, id primitives.ID) error {
-	if !h.DemoEnabled() {
-		return ErrHost
-	}
-	outcome, err := h.demo.cleanup.Reconcile(ctx, tenant, id)
+func (h *Host) ReconcileRelease(ctx context.Context, tenant, id primitives.ID) error {
+	outcome, err := h.execution.cleanup.Reconcile(ctx, tenant, id)
 	if err != nil || !outcome.Converged {
 		return fmt.Errorf("%w: release pending", ErrHost)
 	}

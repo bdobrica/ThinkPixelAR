@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"time"
 
 	"github.com/bdobrica/ThinkPixelAR/internal/adapters/harness/codex"
 )
@@ -95,7 +96,7 @@ func (c *child) prepareCodex() (func(), error) {
 			c.cmd.Env = append(c.cmd.Env, "CODEX_CA_CERTIFICATE="+ca)
 		}
 		c.cmd.Args = append(c.cmd.Args,
-			"-c", `model="gpt-6-luna"`, "-c", `model_provider="thinkpixel"`,
+			"-c", "model="+strconv.Quote(c.owner.model), "-c", `model_provider="thinkpixel"`,
 			"-c", `model_providers.thinkpixel.name="ThinkPixelLLMGW"`,
 			"-c", "model_providers.thinkpixel.base_url="+strconv.Quote(c.owner.modelEndpoint),
 			"-c", `model_providers.thinkpixel.wire_api="responses"`,
@@ -111,6 +112,26 @@ func (c *child) prepareCodex() (func(), error) {
 			"-c", `mcp_servers.thinkpixeltg.args=["--endpoint",`+strconv.Quote(c.owner.mcpEndpoint)+`]`,
 			"-c", `mcp_servers.thinkpixeltg.env_vars=["THINKPIXEL_TG_MCP_TOKEN","CODEX_CA_CERTIFICATE"]`,
 			"-c", `mcp_servers.thinkpixeltg.required=true`)
+		budgets := []struct {
+			name          string
+			ms, defaultMS uint32
+		}{
+			{"TPTG_MCP_REQUEST_TIMEOUT", c.owner.mcpTimeoutMS, 10000},
+			{"TPTG_MCP_FRAMING_TIMEOUT", c.owner.mcpFramingMS, 5000},
+			{"TPTG_MCP_SETUP_TIMEOUT", c.owner.mcpSetupMS, 5000},
+		}
+		var total uint32
+		for _, setting := range budgets {
+			ms := setting.ms
+			if ms == 0 {
+				ms = setting.defaultMS
+			}
+			total += ms
+			c.cmd.Args = append(c.cmd.Args, "-c", "mcp_servers.thinkpixeltg.env."+setting.name+"="+strconv.Quote((time.Duration(ms)*time.Millisecond).String()))
+		}
+		// Codex needs a small margin to receive a result from the bridge.
+		toolTimeout := max(60, int((total+999)/1000)+1)
+		c.cmd.Args = append(c.cmd.Args, "-c", "mcp_servers.thinkpixeltg.tool_timeout_sec="+strconv.Itoa(toolTimeout))
 	}
 	return func() { _ = in.Close(); _ = out.Close() }, nil
 }

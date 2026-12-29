@@ -31,22 +31,20 @@ import (
 	canonical "github.com/cyberphone/json-canonicalization/go/src/webpki.org/jsoncanonicalizer"
 )
 
-const demoConfigEnv = "THINKPIXELAR_LOCAL_DEMO_CONFIG_FILE"
+var errRuntimeConfig = errors.New("invalid or unqualified runtime configuration")
 
-var errDemoConfig = errors.New("invalid or unqualified local demo configuration")
-
-type demoConfig struct {
+type runtimeConfig struct {
 	Version int
 	kubeworkspace.LocalQualification
 	UserID, GroupID int64
 	Artifact        *kubeworkspace.InitialArtifact
 	Checkpoint      *checkpointConfig
-	Governed        *governedDemoConfig
+	Governed        *governedAuthorityConfig
 }
 
 type workspaceScope struct{}
 
-type demoWorker struct {
+type runtimeWorker struct {
 	tenant, owner  primitives.ID
 	store          *postgres.Store
 	catalog        *sessionruntimes.Catalog
@@ -56,29 +54,33 @@ type demoWorker struct {
 	logger         *slog.Logger
 	authority      *local.Authority
 	artifact       *kubeworkspace.InitialArtifact
-	checkpoints    *demoCheckpoints
-	governed       *governedDemo
+	checkpoints    *checkpointArchive
+	governed       *governedAuthority
+	settings       config.RuntimeSettings
 }
 
-func openDemo(ctx context.Context, path string, cfg config.Config, store *postgres.Store, db *sql.DB, catalog *sessionruntimes.Catalog, options *httpadapter.Options) (*demoWorker, error) {
+func openRuntime(ctx context.Context, path string, cfg config.Config, store *postgres.Store, db *sql.DB, catalog *sessionruntimes.Catalog, options *httpadapter.Options) (*runtimeWorker, error) {
 	before, err := os.Stat(path)
 	if err != nil || !before.Mode().IsRegular() {
-		return nil, errDemoConfig
+		return nil, errRuntimeConfig
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, errDemoConfig
+		return nil, errRuntimeConfig
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil || !os.SameFile(before, info) || info.Mode().Perm()&0022 != 0 || info.Size() > 32768 {
-		return nil, errDemoConfig
+		return nil, errRuntimeConfig
 	}
-	var d demoConfig
+	var d runtimeConfig
 	dec := json.NewDecoder(io.LimitReader(f, 32769))
 	dec.DisallowUnknownFields()
 	if dec.Decode(&d) != nil || dec.Decode(new(any)) != io.EOF || d.Version != 1 || d.NamespaceUID == "" || d.RuntimeClass == "" || d.RuntimeClassUID == "" || d.RuntimeHandler == "" || d.StorageClass == "" || d.StorageClassUID == "" || d.StorageProvisioner == "" || d.UserID <= 0 || d.GroupID <= 0 {
-		return nil, errDemoConfig
+		return nil, errRuntimeConfig
+	}
+	if d.Artifact != nil && d.Artifact.File == "" {
+		return nil, errRuntimeConfig
 	}
 	kc, err := config.LoadKubernetes(os.LookupEnv)
 	if err != nil {
@@ -97,11 +99,11 @@ func openDemo(ctx context.Context, path string, cfg config.Config, store *postgr
 		Profile struct{ Name string } `json:"runtime_profile"`
 	}
 	if json.Unmarshal(cfg.LocalSessions.Manifest, &spec) != nil {
-		return nil, errDemoConfig
+		return nil, errRuntimeConfig
 	}
 	profile, _, _, _, _, ok := registry.Lookup(spec.Profile.Name)
 	if !ok || profile.IsolationClass != "microvm-strong" || profile.Storage.AccessMode != "single-writer" || profile.Storage.EncryptionRequired || profile.Storage.WorkspaceBytes < 16<<20 || len(profile.Platform.Architectures) != 1 || (profile.Platform.Architectures[0] != "amd64" && profile.Platform.Architectures[0] != "arm64") {
-		return nil, errDemoConfig
+		return nil, errRuntimeConfig
 	}
 	if d.Governed != nil {
 		catalog, err = catalog.ForThinkPixelAG("thinkpixelag")
@@ -125,12 +127,12 @@ func openDemo(ctx context.Context, path string, cfg config.Config, store *postgr
 		return nil, err
 	}
 	store = store.ActiveTenantOnly()
-	var archive *demoCheckpoints
+	var archive *checkpointArchive
 	if d.Checkpoint != nil {
 		if d.Artifact == nil {
-			return nil, errDemoConfig
+			return nil, errRuntimeConfig
 		}
-		archive, err = openDemoCheckpoints(*d.Checkpoint, profile.Platform.Architectures[0], db, store)
+		archive, err = openRuntimeCheckpoints(*d.Checkpoint, profile.Platform.Architectures[0], db, store)
 		if err != nil {
 			return nil, err
 		}
@@ -161,9 +163,9 @@ func openDemo(ctx context.Context, path string, cfg config.Config, store *postgr
 		return readAccess(ctx, c, sid, "")
 	}
 	var localAuthority *local.Authority
-	var governed *governedDemo
+	var governed *governedAuthority
 	if d.Governed != nil {
-		governed, err = openGovernedDemo(*d.Governed, resolution, profile, tenant)
+		governed, err = openGovernedAuthority(*d.Governed, resolution, profile, tenant, cfg.Runtime.AGRequestTimeout.Duration())
 		if err != nil {
 			return nil, err
 		}
@@ -182,7 +184,7 @@ func openDemo(ctx context.Context, path string, cfg config.Config, store *postgr
 			return nil, err
 		}
 		options.Authority = localAuthority
-		options.Executions, err = executions.NewLocalCreator(store, demoAdmission{localAuthority}, options.Clock, createAccess)
+		options.Executions, err = executions.NewLocalCreator(store, runtimeAdmission{localAuthority}, options.Clock, createAccess)
 	}
 	if err != nil {
 		return nil, err
@@ -235,19 +237,19 @@ func openDemo(ctx context.Context, path string, cfg config.Config, store *postgr
 	if err != nil {
 		return nil, err
 	}
-	return &demoWorker{tenant: tenant, owner: owner, store: store, catalog: catalog, creator: creator, storage: storage, workspaceBytes: profile.Storage.WorkspaceBytes, logger: options.Logger, authority: localAuthority, artifact: d.Artifact, checkpoints: archive, governed: governed}, nil
+	return &runtimeWorker{tenant: tenant, owner: owner, store: store, catalog: catalog, creator: creator, storage: storage, workspaceBytes: profile.Storage.WorkspaceBytes, logger: options.Logger, authority: localAuthority, artifact: d.Artifact, checkpoints: archive, governed: governed, settings: cfg.Runtime}, nil
 }
 
-type demoAdmission struct{ *local.Authority }
+type runtimeAdmission struct{ *local.Authority }
 
-func (a demoAdmission) AdmitInTransaction(ctx context.Context, r persistence.Repositories, c authorityport.Caller, req authorityport.Request) (authorityport.Grant, error) {
-	if err := postgres.CheckDemoContinuation(ctx, r, req); err != nil {
+func (a runtimeAdmission) AdmitInTransaction(ctx context.Context, r persistence.Repositories, c authorityport.Caller, req authorityport.Request) (authorityport.Grant, error) {
+	if err := postgres.CheckContinuation(ctx, r, req); err != nil {
 		return authorityport.Grant{}, err
 	}
 	return a.Authority.AdmitInTransaction(ctx, r, c, req)
 }
 
-func (w *demoWorker) run(ctx context.Context) error {
+func (w *runtimeWorker) run(ctx context.Context) error {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	for {
@@ -256,17 +258,17 @@ func (w *demoWorker) run(ctx context.Context) error {
 			return nil
 		case <-tick.C:
 			now := time.Now().UTC()
-			work, cancel := context.WithTimeout(ctx, 30*time.Second)
-			msg, err := w.store.ClaimDemoWork(work, w.tenant, w.owner, "session.provision.v1", now, now.Add(time.Minute))
+			work, cancel := context.WithTimeout(ctx, w.settings.ProvisionTimeout.Duration())
+			msg, err := w.store.ClaimRuntimeWork(work, w.tenant, w.owner, "session.provision.v1", now, now.Add(w.settings.ProvisionTimeout.Duration()+time.Minute))
 			if err == nil && msg != nil {
 				err = w.provision(work, msg)
 			}
 			cancel()
 			if err != nil && ctx.Err() == nil {
-				w.logger.Warn("local demo Workspace provisioning pending", "tenant_id", w.tenant)
+				w.logger.Warn("runtime Workspace provisioning pending", "tenant_id", w.tenant)
 				if msg != nil {
-					retry, stop := context.WithTimeout(ctx, 5*time.Second)
-					_ = w.store.RetryDemoWork(retry, msg, time.Now().UTC())
+					retry, stop := context.WithTimeout(ctx, w.settings.StorageTimeout.Duration())
+					_ = w.store.RetryRuntimeWork(retry, msg, time.Now().UTC())
 					stop()
 				}
 			}
@@ -274,7 +276,7 @@ func (w *demoWorker) run(ctx context.Context) error {
 	}
 }
 
-func (w *demoWorker) provision(ctx context.Context, msg *outbox.Message) error {
+func (w *runtimeWorker) provision(ctx context.Context, msg *outbox.Message) error {
 	envelope := msg.Envelope()
 	var i sessions.ProvisioningIntent
 	if envelope.SchemaVersion != "1" || json.Unmarshal(envelope.Payload, &i) != nil {
@@ -290,7 +292,7 @@ func (w *demoWorker) provision(ctx context.Context, msg *outbox.Message) error {
 	if e != nil || q != nil || a != nil || sandbox.Digest(implementation) != i.ImplementationDigest || sandbox.Digest(qualification) != sandbox.Digest(approvedQualification) {
 		return workspace.ErrIntegrity
 	}
-	if err = w.store.CheckDemoWorkspace(ctx, msg.TenantID(), i, r.Binding); err != nil {
+	if err = w.store.CheckProvisioningWorkspace(ctx, msg.TenantID(), i, r.Binding); err != nil {
 		return err
 	}
 	req := workspace.CreateRequest{TenantID: msg.TenantID(), SessionID: i.SessionID, WorkspaceID: i.WorkspaceID,
@@ -301,7 +303,7 @@ func (w *demoWorker) provision(ctx context.Context, msg *outbox.Message) error {
 		if a == nil || i.Request.Source != (sessions.Source{Kind: "artifact", Reference: a.Reference, Digest: a.Digest}) {
 			return workspace.ErrIntegrity
 		}
-		req.ArtifactReference, req.ArtifactDigest, req.ArtifactBytes = a.Reference, a.Digest, a.Bytes
+		req.ArtifactReference, req.ArtifactDigest, req.ArtifactBytes, req.ArtifactFile = a.Reference, a.Digest, a.Bytes, a.File
 	}
 	req.Operation.Digest = workspace.CreateDigest(req)
 	ready, err := w.creator.Reconcile(context.WithValue(ctx, workspaceScope{}, req), req)
@@ -309,7 +311,7 @@ func (w *demoWorker) provision(ctx context.Context, msg *outbox.Message) error {
 		return err
 	}
 	if !ready {
-		return w.store.RetryDemoWork(ctx, msg, time.Now().UTC())
+		return w.store.RetryRuntimeWork(ctx, msg, time.Now().UTC())
 	}
-	return w.store.PublishDemoReady(ctx, msg, i, r.Binding, req, time.Now().UTC())
+	return w.store.PublishWorkspaceReady(ctx, msg, i, r.Binding, req, time.Now().UTC())
 }

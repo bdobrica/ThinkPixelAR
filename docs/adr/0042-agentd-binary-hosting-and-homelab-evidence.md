@@ -29,8 +29,8 @@ and tenant bootstrap cleanup worker. Missing configuration fails startup; missin
 or invalid live evidence rejects admission. There is no ThinkPixelAG fallback,
 implicit grant issuer, database migration, bootstrap reissuance or plaintext port.
 
-Until the Session/Execution API exists, the host accepts a bounded, explicit
-operator command plan for already admitted bindings. The plan supplies immutable
+The Session/Execution worker supplies the host with a bounded command plan
+for each admitted binding. The plan supplies immutable
 configuration/handle/operation identities and finite deadlines, not new authority.
 The host waits for a session credential before dispatching the plan. Durable
 acknowledged outcomes are skipped on reconnect; ambiguous outcomes stop the plan.

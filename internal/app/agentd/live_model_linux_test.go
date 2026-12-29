@@ -108,7 +108,7 @@ func TestLiveCodexModelContinuation(t *testing.T) {
 		p := &Processes{config: HarnessConfig{Argv: append([]string{binary}, codex.Command()[1:]...), WorkingDirectory: work,
 			StartTimeoutMS: 10000, StopGraceMS: 1000, KillWaitMS: 1000}, codex: true,
 			createThread: true, executeTurn: true, modelEndpoint: strings.Replace(server.URL, "127.0.0.1", "localhost", 1) + "/v1",
-			modelCA: ca, demoExport: generation == 1, restore: restore}
+			modelCA: ca, checkpointExport: generation == 1, restore: restore}
 		defer func() { _ = p.Shutdown(context.Background(), nil) }()
 		id, e := p.startWithModel(ctx, key.Secret)
 		if e != nil {
@@ -154,8 +154,8 @@ func TestLiveCodexModelContinuation(t *testing.T) {
 			t.Fatal("live turn output did not match the test marker")
 		}
 		if generation == 1 {
-			export, e := p.stopWithDemoExport(ctx, id)
-			var data control.DemoExport
+			export, e := p.stopWithCheckpointExport(ctx, id)
+			var data control.CheckpointExport
 			if e != nil || json.Unmarshal(export, &data) != nil || string(data.Workspace) != fileText || data.Codex.ThreadID != thread {
 				t.Fatal("bounded export failed", e)
 			}

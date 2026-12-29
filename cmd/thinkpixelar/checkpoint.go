@@ -32,58 +32,58 @@ type checkpointConfig struct {
 	Directory, SigningKeyFile string
 }
 
-type demoCheckpoints struct {
+type checkpointArchive struct {
 	db           *sql.DB
 	store        *postgres.Store
 	config       checkpointConfig
 	adapterBuild string
-	signer       demoSigner
+	signer       checkpointSigner
 }
 
-type demoSigner struct{ key ed25519.PrivateKey }
+type checkpointSigner struct{ key ed25519.PrivateKey }
 
-func (s demoSigner) String() string   { return "[checkpoint signing key]" }
-func (s demoSigner) GoString() string { return s.String() }
-func (s demoSigner) Identity() (string, string, ed25519.PublicKey) {
+func (s checkpointSigner) String() string   { return "[checkpoint signing key]" }
+func (s checkpointSigner) GoString() string { return s.String() }
+func (s checkpointSigner) Identity() (string, string, ed25519.PublicKey) {
 	public := s.key.Public().(ed25519.PublicKey)
 	return "thinkpixelar-local", checkpoints.Digest(workspace.EvidenceDigest(public)), public
 }
-func (s demoSigner) Sign(ctx context.Context, data []byte) ([]byte, error) {
+func (s checkpointSigner) Sign(ctx context.Context, data []byte) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	return ed25519.Sign(s.key, data), nil
 }
 
-func openDemoCheckpoints(c checkpointConfig, arch string, db *sql.DB, store *postgres.Store) (*demoCheckpoints, error) {
+func openRuntimeCheckpoints(c checkpointConfig, arch string, db *sql.DB, store *postgres.Store) (*checkpointArchive, error) {
 	adapterBuild, ok := codex.PinnedSHA256(arch)
 	if !ok || !filepath.IsAbs(c.Directory) || !filepath.IsAbs(c.SigningKeyFile) {
-		return nil, errDemoConfig
+		return nil, errRuntimeConfig
 	}
 	dir, err := os.Lstat(c.Directory)
 	if err != nil || !dir.IsDir() || dir.Mode().Perm() != 0700 {
-		return nil, errDemoConfig
+		return nil, errRuntimeConfig
 	}
-	raw, err := readDemoObject(c.SigningKeyFile, 4096)
+	raw, err := readCheckpointObject(c.SigningKeyFile, 4096)
 	if err != nil {
-		return nil, errDemoConfig
+		return nil, errRuntimeConfig
 	}
 	defer clear(raw)
 	block, remaining := pem.Decode(raw)
 	if block == nil || block.Type != "PRIVATE KEY" || len(bytes.TrimSpace(remaining)) != 0 {
-		return nil, errDemoConfig
+		return nil, errRuntimeConfig
 	}
 	key, err := x509.ParsePKCS8PrivateKey(block.Bytes)
 	clear(block.Bytes)
 	private, ok := key.(ed25519.PrivateKey)
 	if err != nil || !ok {
-		return nil, errDemoConfig
+		return nil, errRuntimeConfig
 	}
-	return &demoCheckpoints{db, store, c, adapterBuild, demoSigner{private}}, nil
+	return &checkpointArchive{db, store, c, adapterBuild, checkpointSigner{private}}, nil
 }
 
-// saveDemoObject creates an immutable object in an operator-only directory.
-func saveDemoObject(path string, value []byte) error {
+// saveCheckpointObject creates an immutable object in an operator-only directory.
+func saveCheckpointObject(path string, value []byte) error {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0400)
 	if err != nil {
 		return workspace.ErrUnavailable
@@ -101,7 +101,7 @@ func saveDemoObject(path string, value []byte) error {
 	return nil
 }
 
-func readDemoObject(path string, limit int64) ([]byte, error) {
+func readCheckpointObject(path string, limit int64) ([]byte, error) {
 	before, err := os.Lstat(path)
 	if err != nil || !before.Mode().IsRegular() || before.Mode().Perm()&0077 != 0 || before.Size() > limit {
 		return nil, workspace.ErrIntegrity
@@ -122,7 +122,7 @@ func readDemoObject(path string, limit int64) ([]byte, error) {
 	return raw, nil
 }
 
-func syncDemoDirectory(path string) error {
+func syncCheckpointDirectory(path string) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return workspace.ErrUnavailable
@@ -133,7 +133,7 @@ func syncDemoDirectory(path string) error {
 
 // restorePin independently reopens the signed durable checkpoint under the
 // current execution fences. Only digests and the exact thread enter bootstrap.
-func (a *demoCheckpoints) restorePin(ctx context.Context, w postgres.DemoExecution) (*agentd.RestorePin, error) {
+func (a *checkpointArchive) restorePin(ctx context.Context, w postgres.ExecutionMaterialization) (*agentd.RestorePin, error) {
 	if a == nil || w.RestoreCheckpointID == "" || w.Scope.Generation != 2 || w.ArtifactDigest == "" {
 		return nil, workspace.ErrConflict
 	}
@@ -146,12 +146,12 @@ func (a *demoCheckpoints) restorePin(ctx context.Context, w postgres.DemoExecuti
 	}()
 	for _, name := range []string{"workspace", "restore", "rollout"} {
 		var err error
-		objects[name], err = readDemoObject(filepath.Join(dir, name), control.MaxDemoRollout)
+		objects[name], err = readCheckpointObject(filepath.Join(dir, name), control.MaxCheckpointRollout)
 		if err != nil {
 			return nil, err
 		}
 	}
-	var selected codex.RestoreState
+	var selected control.CheckpointRestore
 	if json.Unmarshal(objects["restore"], &selected) != nil || len(selected.Rollout) != 0 ||
 		workspace.EvidenceDigest(objects["workspace"]) != w.ArtifactDigest {
 		return nil, workspace.ErrIntegrity
@@ -160,9 +160,26 @@ func (a *demoCheckpoints) restorePin(ctx context.Context, w postgres.DemoExecuti
 	if _, err := selected.RestorePath("/workspace"); err != nil {
 		return nil, workspace.ErrIntegrity
 	}
+	file, fileErr := workspace.ArtifactFilename(selected.WorkspaceFile)
+	expected, expectedErr := workspace.ArtifactFilename(w.ArtifactFile)
+	if fileErr != nil || expectedErr != nil || file != expected {
+		return nil, workspace.ErrIntegrity
+	}
 	issuer, keyID, public := a.signer.Identity()
 	tenant, sid, cid := w.Scope.TenantID, w.Scope.SessionID, w.RestoreCheckpointID
-	ref := "ar-demo-export:" + string(cid)
+	// Older signed checkpoints keep their opaque reference. The trusted database
+	// manifest and its signature must still validate against this exact reference.
+	raw, err := readCheckpointObject(filepath.Join(dir, "manifest.json"), 256<<10)
+	if err != nil {
+		return nil, err
+	}
+	var index struct {
+		Workspace checkpoints.WorkspaceManifest `json:"workspace"`
+	}
+	if json.Unmarshal(raw, &index) != nil || index.Workspace.Snapshot == "" {
+		return nil, workspace.ErrIntegrity
+	}
+	ref := index.Workspace.Snapshot
 	validator, err := checkpoints.NewRestoreValidator(checkpoints.RestoreChecks{
 		Keys: func(_ context.Context, t primitives.ID, iss, key string, _ time.Time) (ed25519.PublicKey, error) {
 			if t != tenant || issuer != iss || key != keyID {
@@ -192,7 +209,7 @@ func (a *demoCheckpoints) restorePin(ctx context.Context, w postgres.DemoExecuti
 				return nil, workspace.ErrIntegrity
 			}
 			return io.NopCloser(bytes.NewReader(objects[v.ID])), nil
-		}, MaxVendorBytes: control.MaxDemoRollout + 4096})
+		}, MaxVendorBytes: control.MaxCheckpointRollout + 4096})
 	if err != nil {
 		return nil, err
 	}
@@ -213,7 +230,7 @@ func (a *demoCheckpoints) restorePin(ctx context.Context, w postgres.DemoExecuti
 
 // publishAndSuspend consumes the already fenced and successfully reaped first
 // turn's export. Both the terminal write and gateway retirement precede it.
-func (a *demoCheckpoints) publishAndSuspend(ctx context.Context, w postgres.DemoExecution, data control.DemoExport) error {
+func (a *checkpointArchive) publishAndSuspend(ctx context.Context, w postgres.ExecutionMaterialization, data control.CheckpointExport) error {
 	b := w.Scope
 	now := time.Now().UTC()
 	ids := make([]primitives.ID, 4)
@@ -235,21 +252,21 @@ func (a *demoCheckpoints) publishAndSuspend(ctx context.Context, w postgres.Demo
 	if err := os.Mkdir(dir, 0700); err != nil {
 		return workspace.ErrUnavailable
 	}
-	vendor := data.Codex
+	vendor := control.CheckpointRestore{RestoreState: data.Codex, WorkspaceFile: w.ArtifactFile}
 	vendor.Rollout = nil
 	meta, _ := json.Marshal(vendor)
 	objects := map[string][]byte{"workspace": data.Workspace, "restore": meta, "rollout": data.Codex.Rollout}
 	for _, name := range []string{"workspace", "restore", "rollout"} {
-		if err := saveDemoObject(filepath.Join(dir, name), objects[name]); err != nil {
+		if err := saveCheckpointObject(filepath.Join(dir, name), objects[name]); err != nil {
 			return err
 		}
 	}
-	if syncDemoDirectory(dir) != nil || syncDemoDirectory(a.config.Directory) != nil {
+	if syncCheckpointDirectory(dir) != nil || syncCheckpointDirectory(a.config.Directory) != nil {
 		return workspace.ErrUnavailable
 	}
 	verifyObjects := func() error {
 		for name, expected := range objects {
-			raw, err := readDemoObject(filepath.Join(dir, name), control.MaxDemoRollout)
+			raw, err := readCheckpointObject(filepath.Join(dir, name), control.MaxCheckpointRollout)
 			if err != nil || !bytes.Equal(raw, expected) {
 				return workspace.ErrIntegrity
 			}
@@ -260,8 +277,8 @@ func (a *demoCheckpoints) publishAndSuspend(ctx context.Context, w postgres.Demo
 		Operation: workspace.Operation{ID: generation}, ParentID: w.WorkspaceGenerationID, ParentGeneration: int64(w.Attachment.Scope.WorkspaceGeneration),
 		SessionGeneration: int64(b.Generation), ConfigurationDigest: w.Attachment.ConfigurationDigest}
 	boundary.Operation.Digest = workspace.CheckpointDigest(boundary)
-	reference := "ar-demo-export:" + string(checkpointID)
-	evidence, _ := json.Marshal(map[string]string{"provider": "ar-demo-file-export", "execution_id": string(b.ExecutionID), "attempt_id": string(b.AttemptID),
+	reference := "ar-checkpoint:" + string(checkpointID)
+	evidence, _ := json.Marshal(map[string]string{"provider": "ar-bounded-file-export", "execution_id": string(b.ExecutionID), "attempt_id": string(b.AttemptID),
 		"sandbox_id": string(b.SandboxID), "consistency": "reaped-and-fenced", "model_credential": "revoked"})
 	proof := workspace.CheckpointProof{SnapshotReference: reference, IntegrityAlgorithm: "sha-256", IntegrityRoot: w.ArtifactDigest,
 		ManifestDigest: w.ArtifactDigest, LogicalBytes: int64(len(data.Workspace)), LogicalFiles: 1, Evidence: evidence}
@@ -323,7 +340,7 @@ func (a *demoCheckpoints) publishAndSuspend(ctx context.Context, w postgres.Demo
 	if err != nil {
 		return err
 	}
-	if err = saveDemoObject(filepath.Join(dir, "manifest.json"), published.Manifest); err != nil {
+	if err = saveCheckpointObject(filepath.Join(dir, "manifest.json"), published.Manifest); err != nil {
 		return err
 	}
 	issuer, keyID, public := a.signer.Identity()
@@ -354,13 +371,13 @@ func (a *demoCheckpoints) publishAndSuspend(ctx context.Context, w postgres.Demo
 			if tenant != b.TenantID || object != cp.VendorState[0] && object != cp.VendorState[1] {
 				return nil, workspace.ErrIntegrity
 			}
-			raw, err := readDemoObject(filepath.Join(dir, object.ID), control.MaxDemoRollout)
+			raw, err := readCheckpointObject(filepath.Join(dir, object.ID), control.MaxCheckpointRollout)
 			if err != nil {
 				return nil, err
 			}
 			return io.NopCloser(bytes.NewReader(raw)), nil
 		},
-		MaxVendorBytes: control.MaxDemoRollout + 4096,
+		MaxVendorBytes: control.MaxCheckpointRollout + 4096,
 	})
 	if err != nil {
 		return err
@@ -414,7 +431,7 @@ func (a *demoCheckpoints) publishAndSuspend(ctx context.Context, w postgres.Demo
 		Manifest, PublicKey      []byte
 		Issuer, KeyID, Directory string
 	}{resume, runtime, published.Manifest, public, issuer, keyID, dir})
-	if err = saveDemoObject(filepath.Join(dir, "resume-input.json"), meta); err != nil || syncDemoDirectory(dir) != nil {
+	if err = saveCheckpointObject(filepath.Join(dir, "resume-input.json"), meta); err != nil || syncCheckpointDirectory(dir) != nil {
 		return workspace.ErrUnavailable
 	}
 	_, err = suspender.Suspend(ctx, req)

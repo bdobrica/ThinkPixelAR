@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -26,55 +25,57 @@ import (
 	"github.com/bdobrica/ThinkPixelAR/internal/primitives"
 )
 
-type governedDemoConfig struct {
+type governedAuthorityConfig struct {
 	Endpoint, ServerName, CA, Certificate, Key string
 	WorkerID, SubjectID                        primitives.ID
-	MCPHook                                    string
+	ToolCredentialDirectory                    string
 	MaxRunSeconds, ToolCalls                   uint64
 }
 
-type governedDemo struct {
-	config     governedDemoConfig
+type governedAuthority struct {
+	config     governedAuthorityConfig
 	worker     *thinkpixelag.Worker
 	resolution sessionruntimes.Resolution
 	profile    runtimeprofile.Profile
 	tenant     primitives.ID
 	mu         sync.Mutex
-	runs       map[primitives.ID]*governedDemoRun
+	runs       map[primitives.ID]*governedAuthorityRun
 }
 
-type governedDemoRun struct {
-	owner       *governedDemo
+type governedAuthorityRun struct {
+	owner       *governedAuthority
 	grant       authority.Grant
 	claim       thinkpixelag.Claim
 	mutating    sync.Mutex
 	lease       thinkpixelag.Lease
 	activeUntil atomic.Int64
-	bound       *postgres.DemoExecution // Protected by the owner's mutex.
+	bound       *postgres.ExecutionMaterialization // Protected by the owner's mutex.
 }
 
-func openGovernedDemo(c governedDemoConfig, resolution sessionruntimes.Resolution, profile runtimeprofile.Profile, tenant primitives.ID) (*governedDemo, error) {
-	if _, err := primitives.ParseID(string(c.SubjectID)); err != nil || !filepath.IsAbs(c.MCPHook) || c.MaxRunSeconds == 0 || c.ToolCalls == 0 {
-		return nil, errDemoConfig
+func openGovernedAuthority(c governedAuthorityConfig, resolution sessionruntimes.Resolution, profile runtimeprofile.Profile, tenant primitives.ID, requestTimeout time.Duration) (*governedAuthority, error) {
+	dir, dirErr := os.Lstat(c.ToolCredentialDirectory)
+	if _, err := primitives.ParseID(string(c.SubjectID)); err != nil || !filepath.IsAbs(c.ToolCredentialDirectory) ||
+		dirErr != nil || !dir.IsDir() || dir.Mode().Perm() != 0700 || c.MaxRunSeconds == 0 || c.ToolCalls == 0 {
+		return nil, errRuntimeConfig
 	}
 	read := func(path string, private bool) ([]byte, error) {
 		stat, err := os.Lstat(path)
 		if err != nil || !filepath.IsAbs(path) || !stat.Mode().IsRegular() || stat.Mode().Perm()&0022 != 0 || private && stat.Mode().Perm()&0077 != 0 || stat.Size() > 32768 {
-			return nil, errDemoConfig
+			return nil, errRuntimeConfig
 		}
 		file, err := os.Open(path)
 		if err != nil {
-			return nil, errDemoConfig
+			return nil, errRuntimeConfig
 		}
 		defer file.Close()
 		opened, err := file.Stat()
 		if err != nil || !os.SameFile(stat, opened) || opened.Mode().Perm() != stat.Mode().Perm() {
-			return nil, errDemoConfig
+			return nil, errRuntimeConfig
 		}
 		raw, err := io.ReadAll(io.LimitReader(file, 32769))
 		if err != nil || len(raw) > 32768 {
 			clear(raw)
-			return nil, errDemoConfig
+			return nil, errRuntimeConfig
 		}
 		return raw, nil
 	}
@@ -93,20 +94,20 @@ func openGovernedDemo(c governedDemoConfig, resolution sessionruntimes.Resolutio
 	defer clear(key)
 	identity, err := tls.X509KeyPair(cert, key)
 	if err != nil {
-		return nil, errDemoConfig
+		return nil, errRuntimeConfig
 	}
-	worker, err := thinkpixelag.NewWorker(c.Endpoint, c.ServerName, c.WorkerID, ca, identity)
+	worker, err := thinkpixelag.NewWorkerWithTimeout(c.Endpoint, c.ServerName, c.WorkerID, ca, identity, requestTimeout)
 	if err != nil {
 		return nil, err
 	}
-	return &governedDemo{config: c, worker: worker, resolution: resolution, profile: profile, tenant: tenant, runs: make(map[primitives.ID]*governedDemoRun)}, nil
+	return &governedAuthority{config: c, worker: worker, resolution: resolution, profile: profile, tenant: tenant, runs: make(map[primitives.ID]*governedAuthorityRun)}, nil
 }
 
-func (*governedDemo) Identity() authority.Identity {
+func (*governedAuthority) Identity() authority.Identity {
 	return authority.Identity{Mode: "thinkpixelag", Issuer: "thinkpixelag"}
 }
 
-func (g *governedDemo) admit(ctx context.Context, caller authority.Caller, req authority.Request, binding session.RuntimeBinding, run primitives.ID) (authority.Grant, error) {
+func (g *governedAuthority) admit(ctx context.Context, caller authority.Caller, req authority.Request, binding session.RuntimeBinding, run primitives.ID) (authority.Grant, error) {
 	approved := g.resolution.Binding
 	if caller.TenantID != g.tenant || binding.AuthorityMode != approved.AuthorityMode || binding.AuthorityNamespace != approved.AuthorityNamespace ||
 		binding.AgentID != approved.AgentID || binding.AgentVersionID != approved.AgentVersionID || binding.RuntimeSpecDigest != approved.RuntimeSpecDigest || binding.RuntimeProfileDigest != approved.RuntimeProfileDigest {
@@ -151,13 +152,13 @@ func (g *governedDemo) admit(ctx context.Context, caller authority.Caller, req a
 	if len(g.runs) >= 32 {
 		return authority.Grant{}, authority.ErrUnavailable
 	}
-	state := &governedDemoRun{owner: g, grant: grant, claim: claim, lease: claim.Lease}
+	state := &governedAuthorityRun{owner: g, grant: grant, claim: claim, lease: claim.Lease}
 	state.activeUntil.Store(claim.ExpiresAt.UnixNano())
 	g.runs[run] = state
 	return grant, nil
 }
 
-func (g *governedDemo) supportedEnvelope(envelope thinkpixelag.Envelope) bool {
+func (g *governedAuthority) supportedEnvelope(envelope thinkpixelag.Envelope) bool {
 	var constraints struct {
 		Duration uint64 `json:"max_execution_time_seconds"`
 		Tools    uint64 `json:"max_tool_calls"`
@@ -170,14 +171,14 @@ func (g *governedDemo) supportedEnvelope(envelope thinkpixelag.Envelope) bool {
 	return envelope.Resources[0] == (thinkpixelag.Resource{Name: "tool_calls", Unit: "tool_calls", Granted: strconv.FormatUint(constraints.Tools, 10)})
 }
 
-func (g *governedDemo) live(scope sandbox.Scope, reference, digest string) bool {
+func (g *governedAuthority) live(scope sandbox.Scope, reference, digest string) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	run := g.runs[primitives.ID(reference)]
 	return run != nil && run.bound != nil && run.bound.Scope == scope && run.bound.GrantDigest == digest && run.activeUntil.Load() > time.Now().UnixNano()
 }
 
-func (g *governedDemo) bind(turn postgres.DemoExecution) (*governedDemoRun, error) {
+func (g *governedAuthority) bind(turn postgres.ExecutionMaterialization) (*governedAuthorityRun, error) {
 	if turn.Grant.External == nil {
 		return nil, authority.ErrDenied
 	}
@@ -192,7 +193,7 @@ func (g *governedDemo) bind(turn postgres.DemoExecution) (*governedDemoRun, erro
 	return run, nil
 }
 
-func (r *governedDemoRun) start(ctx context.Context) error {
+func (r *governedAuthorityRun) start(ctx context.Context) error {
 	r.mutating.Lock()
 	defer r.mutating.Unlock()
 	if r.lease.State == "RUNNING" && r.activeUntil.Load() > time.Now().UnixNano() {
@@ -201,7 +202,7 @@ func (r *governedDemoRun) start(ctx context.Context) error {
 	return r.advance(ctx, "start")
 }
 
-func (r *governedDemoRun) maintain(ctx context.Context, fail context.CancelCauseFunc) {
+func (r *governedAuthorityRun) maintain(ctx context.Context, fail context.CancelCauseFunc) {
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -220,7 +221,7 @@ func (r *governedDemoRun) maintain(ctx context.Context, fail context.CancelCause
 	}
 }
 
-func (r *governedDemoRun) advance(ctx context.Context, action string) error {
+func (r *governedAuthorityRun) advance(ctx context.Context, action string) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -249,7 +250,7 @@ func (r *governedDemoRun) advance(ctx context.Context, action string) error {
 	return nil
 }
 
-func (r *governedDemoRun) finish(ctx context.Context, success bool) error {
+func (r *governedAuthorityRun) finish(ctx context.Context, success bool) error {
 	r.mutating.Lock()
 	defer r.mutating.Unlock()
 	r.activeUntil.Store(0)
@@ -263,39 +264,45 @@ func (r *governedDemoRun) finish(ctx context.Context, success bool) error {
 	return err
 }
 
-func (r *governedDemoRun) mcp(ctx context.Context, cleanup bool) ([]byte, error) {
+// toolCredential requests an Attempt-scoped bearer from a trusted external
+// provisioner. AR never starts provisioning code or supplies its environment.
+func (r *governedAuthorityRun) toolCredential(ctx context.Context) ([]byte, func() error, error) {
 	c := r.owner.config
-	var args []string
-	if cleanup {
-		args = append(args, "--cleanup")
+	dir := filepath.Join(c.ToolCredentialDirectory, string(r.bound.Scope.AttemptID))
+	if err := os.Mkdir(dir, 0700); err != nil {
+		return nil, nil, errRuntimeConfig
 	}
-	cmd := exec.CommandContext(ctx, c.MCPHook, args...)
-	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + os.Getenv("HOME")}
+	retire := func() error { return os.RemoveAll(dir) }
 	data, _ := json.Marshal(map[string]any{"run_id": r.claim.RunID, "attempt_id": r.bound.Scope.AttemptID, "tenant_id": r.owner.tenant,
 		"subject_id": c.SubjectID, "agent_id": r.claim.AgentID, "version_digest": r.claim.VersionDigest, "worker_id": r.claim.WorkerID,
 		"policy_version": r.claim.Envelope.PolicyVersion, "deadline_at": r.grant.ExpiresAt})
-	cmd.Stdin = bytes.NewReader(data)
-	stdout, err := cmd.StdoutPipe()
-	if err != nil || cmd.Start() != nil {
-		return nil, errDemoConfig
+	staged := filepath.Join(dir, ".request")
+	if err := os.WriteFile(staged, data, 0600); err != nil || os.Rename(staged, filepath.Join(dir, "request.json")) != nil {
+		return nil, retire, errRuntimeConfig
 	}
-	raw, readErr := io.ReadAll(io.LimitReader(stdout, 129))
-	_ = stdout.Close()
-	err = cmd.Wait()
-	if readErr != nil || err != nil || len(raw) > 128 {
-		clear(raw)
-		return nil, errDemoConfig
+	tokenPath := filepath.Join(dir, "token")
+	tick := time.NewTicker(250 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if ctx.Err() != nil {
+			return nil, retire, ctx.Err()
+		}
+		_, err := os.Lstat(tokenPath)
+		if err == nil {
+			raw, err := readCheckpointObject(tokenPath, 128)
+			if err != nil || !control.ValidMCPToken(raw) || os.Remove(tokenPath) != nil {
+				clear(raw)
+				return nil, retire, errRuntimeConfig
+			}
+			return raw, retire, nil
+		}
+		if !os.IsNotExist(err) {
+			return nil, retire, errRuntimeConfig
+		}
+		select {
+		case <-ctx.Done():
+			return nil, retire, ctx.Err()
+		case <-tick.C:
+		}
 	}
-	if cleanup {
-		clear(raw)
-		return nil, nil
-	}
-	token := bytes.TrimSpace(raw)
-	if !control.ValidMCPToken(token) {
-		clear(raw)
-		return nil, errDemoConfig
-	}
-	result := bytes.Clone(token)
-	clear(raw)
-	return result, nil
 }

@@ -16,7 +16,7 @@ and bounded resume through `thinkpixel-session-resume`.
    `implementation.network_policy_ref` to `homelab-llmgw-v1` in the
    homelab profile and recompute its canonical digest. Use the same
    `CodingTemplateConfig` object as the approved profile implementation and
-   the listener's `Demo.Template`. Pin its runtime class, exact node selectors,
+   the listener's `Execution.Template`. Pin its runtime class, exact node selectors,
    capability digest, UID/GID 65532, 32 MiB bounded scratch class, and the
    dedicated DNS Service IP in `dns_server`.
 3. Use a single approved NetworkPolicy in the restricted sandbox namespace.
@@ -25,25 +25,25 @@ and bounded resume through `thinkpixel-session-resume`.
    dedicated resolver answers only the demo service names. Prepare fresh
    bounded scratch slots for the first turn, offline probe, and second turn.
    [Agentd hosting and qualification](agentd-hosting.md)
-4. In the protected agentd configuration, add `Demo` with
+4. In the protected agentd configuration, add `Execution` with
    `Endpoint`, `ServerCA`, `AgentdBuildDigest`, `Template`,
-   `NetworkPolicy`, `ModelEndpoint`, `ModelCAFile`, `GatewayAdminURL`, and
+   `NetworkPolicy`, `Model`, `ModelEndpoint`, `ModelCAFile`, `GatewayAdminURL`, and
    `GatewayAdminTokenFile`. Use the live NetworkPolicy's exact UID and spec.
    `Endpoint` is the mTLS listener's HTTPS name and port.
    `ModelEndpoint` is the HTTPS model Service URL ending in `/v1`.
    The separate admin URL accepts HTTPS or an authenticated loopback tunnel.
    Set the admin JWT file to mode `0600`. Keep both AR private keys and the
    gateway admin credential in trusted storage.
-5. In the local demo configuration add `Artifact` with the opaque
+5. In the Workspace configuration add `Artifact` with the opaque
    `Reference`, `Digest` (`sha256:` prefix), `Bytes` (maximum 64 KiB),
-   `SecretName`, and `SecretUID`. The named immutable Opaque Secret holds
+   `SecretName`, `SecretUID`, and `File` set to `context.txt` for this exercise. The named immutable Opaque Secret holds
    just `context.txt`. Add `Checkpoint` with an operator-owned mode `0700`
    `Directory` and a mode `0600` `SigningKeyFile` containing a PKCS#8 Ed25519
    private key. The approved artifact digest is checked by AR and the
    initializer before the file becomes visible to Codex.
 6. Run the evidence collector from the trusted operator environment with
    access to the listener's private evidence directory. Give it a protected
-   JSON file with the same `EvidenceDirectory`, `Homelab`, and `Demo`
+   JSON file with the same `EvidenceDirectory`, `Substrate`, and `Execution`
    observations as the listener, plus the reviewed host file paths under
    `ArtifactPaths.runtime`, `ArtifactPaths.configuration`, and
    `ArtifactPaths.cni`. The collector withholds the receipt when a check

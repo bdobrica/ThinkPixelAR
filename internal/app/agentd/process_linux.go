@@ -31,32 +31,37 @@ var (
 // Generic Start means OS launch. The registered Codex path additionally requires
 // its initialization handshake; neither result establishes AR Session readiness.
 type Processes struct {
-	gate           sync.Mutex
-	lifeOnce       sync.Once
-	lifetime       context.Context
-	cancelLifetime context.CancelFunc
-	closing        atomic.Bool
-	active         atomic.Pointer[child]
-	shutdownOnce   sync.Once
-	shutdownDone   chan struct{}
-	shutdownErr    error
-	config         HarnessConfig
-	codex          bool
-	createThread   bool
-	executeTurn    bool
-	restore        *codex.RestoreState
-	resumeProbe    bool // Infrastructure-only supervisor; no execution-local provider route.
-	modelEndpoint  string
-	modelCA        string
-	mcpEndpoint    string
-	demoExport     bool
-	restoreUsed    bool // One checkpoint import per supervisor; never rewind after work.
-	commandBytes   uint32
-	current        *child
-	captureLimits  *agentdv1.Limits
-	sanitizer      OutputSanitizer
-	observation    processObservation
-	logger         *slog.Logger // Set by the supervisor before process work begins.
+	gate             sync.Mutex
+	lifeOnce         sync.Once
+	lifetime         context.Context
+	cancelLifetime   context.CancelFunc
+	closing          atomic.Bool
+	active           atomic.Pointer[child]
+	shutdownOnce     sync.Once
+	shutdownDone     chan struct{}
+	shutdownErr      error
+	config           HarnessConfig
+	codex            bool
+	createThread     bool
+	executeTurn      bool
+	restore          *codex.RestoreState
+	resumeProbe      bool // Infrastructure-only supervisor; no execution-local provider route.
+	modelEndpoint    string
+	model            string
+	modelCA          string
+	mcpEndpoint      string
+	mcpTimeoutMS     uint32
+	mcpFramingMS     uint32
+	mcpSetupMS       uint32
+	checkpointExport bool
+	workspaceFile    string
+	restoreUsed      bool // One checkpoint import per supervisor; never rewind after work.
+	commandBytes     uint32
+	current          *child
+	captureLimits    *agentdv1.Limits
+	sanitizer        OutputSanitizer
+	observation      processObservation
+	logger           *slog.Logger // Set by the supervisor before process work begins.
 }
 
 type child struct {
@@ -107,7 +112,9 @@ func NewProcesses(c Config) (*Processes, error) {
 		return nil, ErrConfig
 	}
 	return &Processes{config: h, codex: isCodex, createThread: createThread, executeTurn: executeTurn,
-		modelEndpoint: c.ModelEndpoint, modelCA: c.ModelCA, mcpEndpoint: c.MCPEndpoint, demoExport: c.DemoExport, commandBytes: c.Limits.CommandBytes}, nil
+		modelEndpoint: c.ModelEndpoint, model: c.Model, modelCA: c.ModelCA, mcpEndpoint: c.MCPEndpoint,
+		mcpTimeoutMS: c.MCPRequestTimeoutMS, mcpFramingMS: c.MCPFramingTimeoutMS, mcpSetupMS: c.MCPSetupTimeoutMS,
+		checkpointExport: c.CheckpointExport, workspaceFile: c.WorkspaceFile, commandBytes: c.Limits.CommandBytes}, nil
 }
 
 // NewProcessesWithCapture opts into bounded, redacted capture. A nil sanitizer
@@ -406,7 +413,7 @@ func (c *child) reap() {
 		}
 	}
 	if c.err == nil && c.exportRequested.Load() {
-		c.export, c.err = c.exportDemoState()
+		c.export, c.err = c.exportCheckpoint()
 	}
 	if c.closeCodex() != nil {
 		c.err = ErrProcess

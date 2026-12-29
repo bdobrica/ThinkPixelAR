@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
-	"time"
 
 	httpadapter "github.com/bdobrica/ThinkPixelAR/internal/adapters/http"
 	"github.com/bdobrica/ThinkPixelAR/internal/adapters/postgres"
@@ -53,10 +52,10 @@ func run(logger *slog.Logger) error {
 		Config: cfg.HTTP, Clock: clock.UTC{}, Logger: logger, Tracer: tracing.Tracer("thinkpixelar/http"),
 		Metrics: telemetry.NewMetrics(), AuthenticateSession: authenticate,
 	}
-	demoPath, demoEnabled := os.LookupEnv(demoConfigEnv)
-	var demo *demoWorker
-	if demoEnabled && cfg.LocalSessions == nil {
-		return errDemoConfig
+	runtimePath, agentdPath := cfg.Runtime.WorkspaceConfigFile, cfg.Runtime.AgentdConfigFile
+	var worker *runtimeWorker
+	if (runtimePath == "") != (agentdPath == "") || runtimePath != "" && cfg.LocalSessions == nil {
+		return errRuntimeConfig
 	}
 	if cfg.LocalSessions != nil {
 		catalog, err := cfg.LocalSessions.Catalog()
@@ -69,7 +68,7 @@ func run(logger *slog.Logger) error {
 		}
 		defer db.Close()
 		options.Ready = func(ctx context.Context) error {
-			check, cancel := context.WithTimeout(ctx, 5*time.Second)
+			check, cancel := context.WithTimeout(ctx, cfg.Runtime.StorageTimeout.Duration())
 			defer cancel()
 			return db.PingContext(check)
 		}
@@ -93,34 +92,28 @@ func run(logger *slog.Logger) error {
 		if err != nil {
 			return err
 		}
-		if demoEnabled {
-			demo, err = openDemo(ctx, demoPath, cfg, store, db, catalog, &options)
+		if runtimePath != "" {
+			worker, err = openRuntime(ctx, runtimePath, cfg, store, db, catalog, &options)
 			if err != nil {
 				return err
 			}
 		}
 	}
 	var agentd *agentdhost.Host
-	if path, enabled := os.LookupEnv(agentdhost.ConfigEnvironment); enabled {
+	if agentdPath != "" {
 		kc, err := config.LoadKubernetes(os.LookupEnv)
 		if err != nil {
 			return agentdhost.ErrHost
 		}
 		var governed []postgres.LiveRun
-		if demo != nil && demo.governed != nil {
-			governed = []postgres.LiveRun{demo.governed.live}
+		if worker != nil && worker.governed != nil {
+			governed = []postgres.LiveRun{worker.governed.live}
 		}
-		agentd, err = agentdhost.Open(ctx, path, cfg.Database.URL, kc, logger, governed...)
+		agentd, err = agentdhost.Open(ctx, agentdPath, cfg.Database.URL, kc, cfg.Runtime, logger, governed...)
 		if err != nil {
 			return err
 		}
 		defer agentd.Close()
-	}
-	if agentd.DemoEnabled() && demo == nil {
-		return errDemoConfig
-	}
-	if demo != nil && demo.governed != nil && !agentd.DemoEnabled() {
-		return errDemoConfig
 	}
 	server, err := httpadapter.NewServer(options)
 	if err != nil {
@@ -134,17 +127,15 @@ func run(logger *slog.Logger) error {
 	done := make(chan error, 4)
 	count := 1
 	go func() { done <- server.Serve(ctx, listener) }()
-	if demo != nil {
+	if worker != nil {
 		count++
-		go func() { done <- demo.run(ctx) }()
-	}
-	if agentd.DemoEnabled() {
-		count++
-		go func() { done <- demo.runExecutions(ctx, agentd) }()
+		go func() { done <- worker.run(ctx) }()
 	}
 	if agentd != nil {
 		count++
+		count++
 		logger.Info("authenticated agentd listener started")
+		go func() { done <- worker.runExecutions(ctx, agentd) }()
 		go func() { done <- agentd.Run(ctx) }()
 	}
 	var result error

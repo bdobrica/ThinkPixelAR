@@ -8,13 +8,11 @@ import (
 	"time"
 
 	"github.com/bdobrica/ThinkPixelAR/internal/primitives"
-	networking "k8s.io/api/networking/v1"
 )
 
-func TestLoadRequiresExplicitLocalTenantBinding(t *testing.T) {
+func TestLoadRequiresExplicitRuntimeAndAuthority(t *testing.T) {
 	tenant, _ := primitives.NewID(time.Now())
-	binding, _ := primitives.NewID(time.Now())
-	c := Config{Version: 1, Mode: "local", ListenAddress: "127.0.0.1:8443", Tenants: []primitives.ID{tenant}, Bindings: []Binding{{TenantID: tenant, SandboxID: binding, NetworkPolicy: &networking.NetworkPolicy{}}}}
+	c := Config{Version: 1, Mode: "local", ListenAddress: "127.0.0.1:8443", Tenants: []primitives.ID{tenant}, Execution: &ExecutionConfig{}}
 	path := filepath.Join(t.TempDir(), "listener.json")
 	write := func(c Config) {
 		raw, _ := json.Marshal(c)
@@ -41,10 +39,17 @@ func TestLoadRequiresExplicitLocalTenantBinding(t *testing.T) {
 		t.Fatal("implicit tenant enumeration", err)
 	}
 	bad = c
-	bad.Bindings = append(append([]Binding(nil), c.Bindings...), c.Bindings[0])
+	bad.Execution = nil
 	write(bad)
 	if _, err := Load(path); err != ErrHost {
-		t.Fatal("ambiguous binding plan", err)
+		t.Fatal("missing Execution configuration", err)
+	}
+	governed := c
+	governed.Mode = "thinkpixelag"
+	governed.Execution = &ExecutionConfig{MCPEndpoint: "https://tools.example.test/mcp"}
+	write(governed)
+	if _, err := Load(path); err != nil {
+		t.Fatal("governed runtime rejected", err)
 	}
 	write(c)
 	if err := os.Chmod(path, 0666); err != nil {

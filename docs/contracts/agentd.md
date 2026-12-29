@@ -87,6 +87,12 @@ On startup, `agentd`:
 
 Bootstrap credentials are one-time/short-lived, rotated into connection/session credentials where selected, zeroized best-effort after use, never copied to `/workspace` or `/state`, and unusable for another Sandbox or enterprise gateway.
 
+The Codex execution bootstrap binds the approved model alias, gateway endpoint,
+and optional MCP endpoint and time budgets as non-secret configuration.
+The checkpoint-enabled bootstrap binds the approved bounded Workspace filename.
+Run and lease expiry remain authoritative. Deploy matching AR and guest builds
+after draining active Executions when changing the bootstrap configuration.
+
 ## Responsibilities
 
 ### Harness lifecycle

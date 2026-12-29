@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"regexp"
 
 	"github.com/bdobrica/ThinkPixelAR/internal/primitives"
 )
@@ -33,12 +34,26 @@ type CreateRequest struct {
 	ArtifactReference                   string `json:",omitempty"`
 	ArtifactDigest                      string `json:",omitempty"`
 	ArtifactBytes                       int64  `json:",omitempty"`
+	ArtifactFile                        string `json:",omitempty"`
 }
 
-// InitialSource returns the only two initial sources used by the local worker.
-// The artifact is bounded and always materialized at /workspace/context.txt.
+var artifactFilename = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+
+// ArtifactFilename returns a single bounded filename. Older reservations and
+// checkpoints omit the name and retain their original file layout.
+func ArtifactFilename(name string) (string, error) {
+	if name == "" {
+		return "context.txt", nil
+	}
+	if !artifactFilename.MatchString(name) {
+		return "", ErrInvalid
+	}
+	return name, nil
+}
+
+// InitialSource binds the approved file name, size and digest to the source.
 func (r CreateRequest) InitialSource() (kind, reference, root string, files, size int64, err error) {
-	if r.ArtifactReference == "" && r.ArtifactDigest == "" && r.ArtifactBytes == 0 {
+	if r.ArtifactReference == "" && r.ArtifactDigest == "" && r.ArtifactBytes == 0 && r.ArtifactFile == "" {
 		return "empty", "empty", EmptyManifestDigest(), 0, 0, nil
 	}
 	if len(r.ArtifactReference) > 128 || r.ArtifactReference == "" || len(r.ArtifactDigest) != 71 ||
@@ -48,7 +63,11 @@ func (r CreateRequest) InitialSource() (kind, reference, root string, files, siz
 	if _, e := hex.DecodeString(r.ArtifactDigest[7:]); e != nil {
 		return "", "", "", 0, 0, ErrInvalid
 	}
-	manifest, _ := json.Marshal([]any{map[string]any{"path": "context.txt", "size": r.ArtifactBytes, "sha256": r.ArtifactDigest}})
+	name, err := ArtifactFilename(r.ArtifactFile)
+	if err != nil {
+		return "", "", "", 0, 0, err
+	}
+	manifest, _ := json.Marshal([]any{map[string]any{"path": name, "size": r.ArtifactBytes, "sha256": r.ArtifactDigest}})
 	return "artifact", r.ArtifactReference, EvidenceDigest(manifest), 1, r.ArtifactBytes, nil
 }
 

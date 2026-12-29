@@ -14,6 +14,7 @@ import (
 
 	"github.com/bdobrica/ThinkPixelAR/internal/adapters/harness/codex"
 	"github.com/bdobrica/ThinkPixelAR/internal/adapters/sandboxtransport/control"
+	"github.com/bdobrica/ThinkPixelAR/internal/ports/workspace"
 	"golang.org/x/sys/unix"
 )
 
@@ -39,7 +40,7 @@ func ProbeResume(ctx context.Context, in ResumeProbe) (ResumeProof, error) {
 	if len(in.Workspace) == 0 || len(in.Workspace) > 1<<20 || len(in.Rollout) > 1<<20 || len(in.Metadata) > 4096 || in.Config.Validate() != nil || slices.Contains(in.Config.Capabilities, control.TurnCapability) {
 		return proof, ErrCheckpoint
 	}
-	var selected codex.RestoreState
+	var selected control.CheckpointRestore
 	d := json.NewDecoder(bytes.NewReader(in.Metadata))
 	d.DisallowUnknownFields()
 	if d.Decode(&selected) != nil || d.Decode(new(any)) != io.EOF || len(selected.Rollout) != 0 {
@@ -47,6 +48,10 @@ func ProbeResume(ctx context.Context, in ResumeProbe) (ResumeProof, error) {
 	}
 	selected.Rollout = in.Rollout
 	if _, err := selected.RestorePath("/workspace"); err != nil {
+		return proof, ErrCheckpoint
+	}
+	name, err := workspace.ArtifactFilename(selected.WorkspaceFile)
+	if err != nil {
 		return proof, ErrCheckpoint
 	}
 	expectedHash, ok := codex.PinnedSHA256(runtime.GOARCH)
@@ -65,12 +70,12 @@ func ProbeResume(ctx context.Context, in ResumeProbe) (ResumeProof, error) {
 		return proof, ErrProcessBusy
 	}
 	defer unix.Flock(int(lock.Fd()), unix.LOCK_UN)
-	for path, raw := range map[string][]byte{"/workspace/context.txt": in.Workspace, "/state/rollout.jsonl": in.Rollout, "/state/restore.json": in.Metadata} {
+	for path, raw := range map[string][]byte{filepath.Join("/workspace", name): in.Workspace, "/state/rollout.jsonl": in.Rollout, "/state/restore.json": in.Metadata} {
 		if err = restoreProbeFile(path, raw); err != nil {
 			return proof, err
 		}
 	}
-	p, err := NewProcessesWithCodexRestore(in.Config, selected)
+	p, err := NewProcessesWithCodexRestore(in.Config, selected.RestoreState)
 	if err != nil {
 		return proof, ErrCheckpoint
 	}

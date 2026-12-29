@@ -12,14 +12,16 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	agentdv1 "github.com/bdobrica/ThinkPixelAR/api/agentd/v1"
 	"github.com/bdobrica/ThinkPixelAR/internal/adapters/harness/codex"
 	"github.com/bdobrica/ThinkPixelAR/internal/adapters/sandboxtransport/control"
 	"github.com/bdobrica/ThinkPixelAR/internal/adapters/sandboxtransport/protocol"
-	"slices"
+	"github.com/bdobrica/ThinkPixelAR/internal/ports/workspace"
 )
 
 const BootstrapRoot = "/run/thinkpixel/bootstrap"
@@ -27,6 +29,7 @@ const MaxConfigBytes = 64 << 10
 
 var ErrConfig = errors.New("agentd configuration rejected")
 var restoreDigest = regexp.MustCompile(`^[a-f0-9]{64}$`)
+var modelName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$`)
 
 type HarnessConfig struct {
 	Argv             []string `json:"argv"`
@@ -53,9 +56,14 @@ type Config struct {
 	Limits                *agentdv1.Limits       `json:"limits"`
 	Harness               HarnessConfig          `json:"harness"`
 	ModelEndpoint         string                 `json:"model_endpoint,omitempty"`
+	Model                 string                 `json:"model,omitempty"`
 	ModelCA               string                 `json:"model_ca,omitempty"`
 	MCPEndpoint           string                 `json:"mcp_endpoint,omitempty"`
-	DemoExport            bool                   `json:"demo_export,omitempty"`
+	MCPRequestTimeoutMS   uint32                 `json:"mcp_request_timeout_ms,omitempty"`
+	MCPFramingTimeoutMS   uint32                 `json:"mcp_framing_timeout_ms,omitempty"`
+	MCPSetupTimeoutMS     uint32                 `json:"mcp_setup_timeout_ms,omitempty"`
+	CheckpointExport      bool                   `json:"checkpoint_export,omitempty"`
+	WorkspaceFile         string                 `json:"workspace_file,omitempty"`
 	Restore               *RestorePin            `json:"restore,omitempty"`
 }
 
@@ -93,9 +101,12 @@ func (c Config) Validate() error {
 	if c.Version != 1 || c.ControlDeadlineUnixMS < 0 {
 		return ErrConfig
 	}
+	if _, err := workspace.ArtifactFilename(c.WorkspaceFile); err != nil || c.WorkspaceFile != "" && !(c.CheckpointExport || c.Restore != nil) {
+		return ErrConfig
+	}
 	if c.ModelEndpoint != "" || slices.Contains(c.Capabilities, control.ModelCapability) {
 		model, err := url.Parse(c.ModelEndpoint)
-		if err != nil || len(c.ModelEndpoint) > 512 || model.Scheme != "https" || !dnsName(model.Hostname()) ||
+		if !modelName.MatchString(c.Model) || err != nil || len(c.ModelEndpoint) > 512 || model.Scheme != "https" || !dnsName(model.Hostname()) ||
 			net.ParseIP(model.Hostname()) != nil || model.User != nil || model.Path != "/v1" || model.RawPath != "" ||
 			model.RawQuery != "" || model.ForceQuery || strings.Contains(c.ModelEndpoint, "#") ||
 			!slices.Contains(c.RequiredCapabilities, control.ModelCapability) || !slices.Contains(c.RequiredCapabilities, control.TurnCapability) {
@@ -104,8 +115,13 @@ func (c Config) Validate() error {
 		if len(c.ModelCA) > 8192 || c.ModelCA != "" && !x509.NewCertPool().AppendCertsFromPEM([]byte(c.ModelCA)) {
 			return ErrConfig
 		}
-	} else if c.ModelCA != "" || c.DemoExport || c.Restore != nil {
+	} else if c.Model != "" || c.ModelCA != "" || c.CheckpointExport || c.Restore != nil {
 		return ErrConfig
+	}
+	for _, ms := range []uint32{c.MCPRequestTimeoutMS, c.MCPFramingTimeoutMS, c.MCPSetupTimeoutMS} {
+		if ms != 0 && (c.MCPEndpoint == "" || ms < 1000 || int64(ms) > (2*time.Minute).Milliseconds()) {
+			return ErrConfig
+		}
 	}
 	if c.MCPEndpoint != "" || slices.Contains(c.Capabilities, control.MCPCapability) {
 		mcp, err := url.Parse(c.MCPEndpoint)
@@ -114,7 +130,7 @@ func (c Config) Validate() error {
 			return ErrConfig
 		}
 	}
-	if c.Restore != nil && (c.DemoExport || c.Binding == nil || c.Binding.SessionGeneration != 2 || !codex.ValidThreadID(c.Restore.ThreadID) ||
+	if c.Restore != nil && (c.CheckpointExport || c.Binding == nil || c.Binding.SessionGeneration != 2 || !codex.ValidThreadID(c.Restore.ThreadID) ||
 		!restoreDigest.MatchString(c.Restore.RolloutSHA256) || !restoreDigest.MatchString(strings.TrimPrefix(c.Restore.WorkspaceDigest, "sha256:")) ||
 		!strings.HasPrefix(c.Restore.WorkspaceDigest, "sha256:")) {
 		return ErrConfig

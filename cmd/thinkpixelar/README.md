@@ -45,10 +45,10 @@ done
 
 The `workspace_id` identifies a provisioning reservation. Workspace creation and
 transition to `READY` are the next demo step.
-## DEMO-002 provision and admit an Execution
+## Provision a Workspace and admit an Execution
 
-Extend the local Session service above with
-`THINKPIXELAR_LOCAL_DEMO_CONFIG_FILE`. The operator-owned JSON file contains
+Set `runtime.workspace_config_file` and `runtime.agentd_config_file` in AR's
+configuration. The protected Workspace JSON file contains
 `Version` (1), `NamespaceUID`, `RuntimeClass`, `RuntimeClassUID`,
 `RuntimeHandler`, `StorageClass`, `StorageClassUID`, `StorageProvisioner`,
 `UserID`, and `GroupID`. Set
@@ -75,10 +75,10 @@ See the [local Milestone 1 runbook](../../docs/operations/local-milestone-one.md
 for the approved-file source, agentd and LLMGW setup, and the two-turn
 suspend and resume workflow.
 
-## Governed demo
+## Governed execution
 
 The operator can run the same approved-file lifecycle under an admitted
-ThinkPixelAG Run. Add `Governed` to the protected demo configuration and set
+ThinkPixelAG Run. Add `Governed` to the protected Workspace configuration and set
 `Mode` to `thinkpixelag` in the agentd listener configuration. Pin the AG agent
 ID and immutable version digest in the runtime approval. Set `Endpoint`,
 `ServerName`, `CA`, `Certificate`, `Key`, `WorkerID`, and `SubjectID` in
@@ -88,15 +88,18 @@ guest. Provision the Session before admitting a time-limited Run and pass its
 ID as `run_reference` on Execution creation or `--run-reference` on the demo
 command. Continuation uses a fresh Run for the same approved version.
 
-Set `MCPHook` to an operator-controlled executable that provisions one scoped
-ThinkPixelTG endpoint for the Attempt. Pass deployment-specific settings through
-that executable. The admitted guest image must contain
-the pinned `thinkpixeltg-mcp` stdio bridge at `/usr/local/bin/thinkpixeltg-mcp`.
-Pin the TLS `MCPEndpoint` in the agentd demo configuration, include its public
-CA alongside the LLMGW CA in `ModelCAFile`, and qualify both routes. AR sends
-only the short-lived model and MCP credentials in the authenticated START
-frame. TG validates current Run authority before any external tool operation.
+Configure `ToolCredentialDirectory` for the
+[trusted tool credential handoff](../../docs/operations/agentd-hosting.md#tool-credential-handoff).
+The admitted guest image includes the pinned `thinkpixeltg-mcp` stdio bridge.
+Pin the TLS `MCPEndpoint` in the listener's `Execution` configuration, include
+its public CA alongside the LLMGW CA in `ModelCAFile`, and qualify both routes.
+AR sends the short-lived model and MCP credentials in the authenticated START
+frame. TG validates current Run authority before each governed tool operation.
 `ToolCalls` pins the call ceiling actually enforced by the TG endpoint and
 `MaxRunSeconds` bounds the admitted Run duration.
+
+See [runtime settings](../../docs/configuration.md#runtime-settings) for
+controller and TG bridge timeout configuration.
+
 LLMGW scopes the model key by model, expiration, and rate. Cumulative LLM token
 ceilings require gateway enforcement before AR can accept those grants.

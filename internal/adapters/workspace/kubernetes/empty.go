@@ -32,6 +32,7 @@ type EmptyConfig struct {
 // projection. The Secret is mounted only by the initializer and never by agentd.
 type InitialArtifact struct {
 	Reference, Digest, SecretName, SecretUID string
+	File                                     string
 	Bytes                                    int64
 }
 type QualifyEmpty func(context.Context, EmptyConfig) error
@@ -50,7 +51,7 @@ func NewEmptyInitializer(p *Provider, c EmptyConfig, q QualifyEmpty) (*EmptyInit
 	}
 	if c.Artifact != nil {
 		a := *c.Artifact
-		if !storageDigest.MatchString(a.Digest) || len(validation.IsDNS1123Subdomain(a.SecretName)) != 0 || a.SecretUID == "" || a.Reference == "" || a.Bytes < 1 || a.Bytes > 64<<10 {
+		if _, err := workspace.ArtifactFilename(a.File); err != nil || !storageDigest.MatchString(a.Digest) || len(validation.IsDNS1123Subdomain(a.SecretName)) != 0 || a.SecretUID == "" || a.Reference == "" || a.Bytes < 1 || a.Bytes > 64<<10 {
 			return nil, workspace.ErrInvalid
 		}
 		c.Artifact = &a
@@ -76,7 +77,7 @@ func (i *EmptyInitializer) InitializeEmpty(ctx context.Context, r workspace.Crea
 		}
 		if r.ArtifactReference != "" {
 			a := i.config.Artifact
-			if a == nil || r.ArtifactReference != a.Reference || r.ArtifactDigest != a.Digest || r.ArtifactBytes != a.Bytes {
+			if a == nil || r.ArtifactReference != a.Reference || r.ArtifactDigest != a.Digest || r.ArtifactBytes != a.Bytes || r.ArtifactFile != a.File {
 				return workspace.ErrIntegrity
 			}
 			obj, err := p.client.Resource(schema.GroupVersionResource{Version: "v1", Resource: "secrets"}).Namespace(p.config.Namespace).Get(ctx, a.SecretName, metav1.GetOptions{})
@@ -88,7 +89,8 @@ func (i *EmptyInitializer) InitializeEmpty(ctx context.Context, r workspace.Crea
 				source.Type != v1.SecretTypeOpaque || source.Immutable == nil || !*source.Immutable || len(source.Data) != 1 || source.DeletionTimestamp != nil {
 				return workspace.ErrIntegrity
 			}
-			b := source.Data["context.txt"]
+			name, _ := workspace.ArtifactFilename(r.ArtifactFile)
+			b := source.Data[name]
 			if int64(len(b)) != a.Bytes || workspace.EvidenceDigest(b) != a.Digest {
 				return workspace.ErrIntegrity
 			}
@@ -225,19 +227,21 @@ func (i *EmptyInitializer) pod(r workspace.CreateRequest, names []string) *v1.Po
 	}}
 	if r.ArtifactReference != "" {
 		defaultMode := int32(0440)
+		name, _ := workspace.ArtifactFilename(r.ArtifactFile)
 		pod.Spec.Volumes = append(pod.Spec.Volumes, v1.Volume{Name: "artifact", VolumeSource: v1.VolumeSource{Secret: &v1.SecretVolumeSource{
-			SecretName: i.config.Artifact.SecretName, DefaultMode: &defaultMode, Optional: &no, Items: []v1.KeyToPath{{Key: "context.txt", Path: "context.txt"}}}}})
+			SecretName: i.config.Artifact.SecretName, DefaultMode: &defaultMode, Optional: &no, Items: []v1.KeyToPath{{Key: name, Path: name}}}}})
 		c := &pod.Spec.Containers[0]
 		c.VolumeMounts = append(c.VolumeMounts, v1.VolumeMount{Name: "artifact", MountPath: "/source", ReadOnly: true})
 		c.Command[2] += `
-source=/source/context.txt
+source="/source/$3"
+target="/workspace/$3"
 test "$(wc -c < "$source")" -eq "$2"
 test "$(sha256sum "$source" | cut -d ' ' -f1)" = "$1"
 umask 077
-cat "$source" > /workspace/context.txt
-test "$(sha256sum /workspace/context.txt | cut -d ' ' -f1)" = "$1"
+cat "$source" > "$target"
+test "$(sha256sum "$target" | cut -d ' ' -f1)" = "$1"
 sync`
-		c.Command = append(c.Command, "artifact", strings.TrimPrefix(r.ArtifactDigest, "sha256:"), strconv.FormatInt(r.ArtifactBytes, 10))
+		c.Command = append(c.Command, "artifact", strings.TrimPrefix(r.ArtifactDigest, "sha256:"), strconv.FormatInt(r.ArtifactBytes, 10), name)
 	}
 	return pod
 }

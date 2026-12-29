@@ -17,7 +17,6 @@ import (
 	"log/slog"
 	"net"
 	"os"
-	"slices"
 	"time"
 
 	agentdv1 "github.com/bdobrica/ThinkPixelAR/api/agentd/v1"
@@ -48,8 +47,6 @@ import (
 	core "sigs.k8s.io/agent-sandbox/api/v1beta1"
 )
 
-const ConfigEnvironment = "THINKPIXELAR_AGENTD_CONFIG_FILE"
-
 var ErrHost = errors.New("agentd listener configuration or startup rejected")
 
 type Binding struct {
@@ -71,18 +68,16 @@ type Config struct {
 	Discovery                                              agentsandbox.DiscoveryPin
 	CapabilityDigest                                       string
 	Tenants                                                []primitives.ID
-	Bindings                                               []Binding
-	Demo                                                   *DemoConfig
+	Execution                                              *ExecutionConfig
 }
 
 type Host struct {
-	listener net.Listener
-	server   *grpctransport.Server
-	worker   *agentdbootstrap.Worker
-	db       *sql.DB
-	evidence *agentsandbox.SubstrateVerifier
-	maintain func(context.Context)
-	demo     *demoLane
+	listener  net.Listener
+	server    *grpctransport.Server
+	worker    *agentdbootstrap.Worker
+	db        *sql.DB
+	evidence  *agentsandbox.SubstrateVerifier
+	execution *executionRuntime
 }
 
 func read(path string, limit int64, private bool) ([]byte, error) {
@@ -117,7 +112,8 @@ func Load(path string) (Config, error) {
 	}
 	d := json.NewDecoder(bytes.NewReader(b))
 	d.DisallowUnknownFields()
-	if d.Decode(&c) != nil || d.Decode(new(any)) != io.EOF || c.Version != 1 || (c.Mode != "local" && !(c.Mode == "thinkpixelag" && c.Demo != nil && len(c.Bindings) == 0)) || (len(c.Bindings) == 0 && c.Demo == nil) || len(c.Bindings) > 128 || len(c.Tenants) == 0 || len(c.Tenants) > 128 {
+	if d.Decode(&c) != nil || d.Decode(new(any)) != io.EOF || c.Version != 1 || (c.Mode != "local" && c.Mode != "thinkpixelag") ||
+		c.Execution == nil || (c.Mode == "thinkpixelag") != (c.Execution.MCPEndpoint != "") || len(c.Tenants) == 0 || len(c.Tenants) > 128 {
 		return Config{}, ErrHost
 	}
 	seen := map[primitives.ID]bool{}
@@ -127,14 +123,6 @@ func Load(path string) (Config, error) {
 		}
 		seen[t] = true
 	}
-	scopes := map[string]bool{}
-	for _, b := range c.Bindings {
-		key := string(b.TenantID) + "/" + string(b.SandboxID)
-		if _, err := primitives.ParseID(string(b.SandboxID)); err != nil || !seen[b.TenantID] || scopes[key] || b.NetworkPolicy == nil || len(b.Commands) > 128 {
-			return Config{}, ErrHost
-		}
-		scopes[key] = true
-	}
 	if _, _, err = net.SplitHostPort(c.ListenAddress); err != nil {
 		return Config{}, ErrHost
 	}
@@ -143,7 +131,7 @@ func Load(path string) (Config, error) {
 
 // Open validates all dependencies before opening a listener. It never migrates,
 // admits an Execution, registers a materialization or issues bootstrap on restart.
-func Open(ctx context.Context, path string, database config.Secret, kc config.Kubernetes, logger *slog.Logger, governed ...postgres.LiveRun) (_ *Host, err error) {
+func Open(ctx context.Context, path string, database config.Secret, kc config.Kubernetes, settings config.RuntimeSettings, logger *slog.Logger, governed ...postgres.LiveRun) (_ *Host, err error) {
 	if logger == nil {
 		return nil, ErrHost
 	}
@@ -165,9 +153,10 @@ func Open(ctx context.Context, path string, database config.Secret, kc config.Ku
 	}
 	h.db.SetMaxOpenConns(8)
 	h.db.SetMaxIdleConns(4)
-	check, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	if err = h.db.PingContext(check); err != nil {
+	check, cancel := context.WithTimeout(ctx, settings.StorageTimeout.Duration())
+	err = h.db.PingContext(check)
+	cancel()
+	if err != nil {
 		return nil, err
 	}
 	stage = "Kubernetes connection"
@@ -175,12 +164,10 @@ func Open(ctx context.Context, path string, database config.Secret, kc config.Ku
 	if err != nil {
 		return nil, err
 	}
-	if c.Demo != nil {
-		stage = "demo lane configuration"
-		h.demo, err = newDemoLane(c, conn)
-		if err != nil {
-			return nil, err
-		}
+	stage = "execution configuration"
+	h.execution, err = newExecutionRuntime(c, conn, settings)
+	if err != nil {
+		return nil, err
 	}
 	stage = "transport policy"
 	bindings, err := postgres.NewSandboxBindings(h.db)
@@ -213,15 +200,8 @@ func Open(ctx context.Context, path string, database config.Secret, kc config.Ku
 		if e != nil || digest != r.Operation.Digest {
 			return Binding{}, ErrHost
 		}
-		for _, b := range c.Bindings {
-			if b.TenantID == r.Scope.TenantID && b.SandboxID == r.Scope.SandboxID && b.RequestDigest == digest {
-				return b, nil
-			}
-		}
-		if h.demo != nil {
-			if b, ok := h.demo.lookup(r); ok {
-				return b, nil
-			}
+		if b, ok := h.execution.lookup(r); ok {
+			return b, nil
 		}
 		return Binding{}, ErrHost
 	}
@@ -252,7 +232,7 @@ func Open(ctx context.Context, path string, database config.Secret, kc config.Ku
 				return e
 			}
 			u, e := conn.Client.Resource(schema.GroupVersionResource{Version: "v1", Resource: "pods"}).Namespace(namespace).Get(ctx, "ar-"+string(r.Scope.SandboxID), metav1.GetOptions{})
-			if h.demo != nil && h.demo.isAcquiring(r) && apierrors.IsNotFound(e) && binding.ProviderReference == "" {
+			if h.execution.isAcquiring(r) && apierrors.IsNotFound(e) && binding.ProviderReference == "" {
 				// There is no guest yet. The checked default-deny policy limits
 				// initial traffic. Actual admission and every command still
 				// require the independent, fresh evidence for the live Pod.
@@ -279,26 +259,6 @@ func Open(ctx context.Context, path string, database config.Secret, kc config.Ku
 	compute, err := reconciliation.NewCompute(bindings, provider, cleanupOnly{})
 	if err != nil {
 		return nil, err
-	}
-	h.maintain = func(ctx context.Context) {
-		for _, b := range c.Bindings {
-			if ctx.Err() != nil {
-				return
-			}
-			call, cancel := context.WithTimeout(ctx, 5*time.Second)
-			e := bindings.RecoverExpiredAgentd(call, b.TenantID, b.SandboxID)
-			if e == nil {
-				var intent sandbox.ComputeIntent
-				intent, e = bindings.LoadCompute(call, b.TenantID, b.SandboxID)
-				if e == nil && intent.Desired == sandbox.ComputeReleased {
-					_, e = compute.Reconcile(call, b.TenantID, b.SandboxID)
-				}
-			}
-			cancel()
-			if e != nil {
-				logger.Warn("agentd recovery cleanup deferred", "sandbox_id", b.SandboxID)
-			}
-		}
 	}
 	admission, err := agentdadmission.New(bindings, provider, registry, policy, policy)
 	if err != nil {
@@ -368,13 +328,11 @@ func Open(ctx context.Context, path string, database config.Secret, kc config.Ku
 	if err != nil {
 		return nil, err
 	}
-	if h.demo != nil {
-		h.demo.bindings, h.demo.provider, h.demo.policy = bindings, provider, policy
-		h.demo.cleanup = compute
-		h.demo.bootstrap, err = agentdbootstrap.New(identity, delivery)
-		if err != nil {
-			return nil, err
-		}
+	h.execution.bindings, h.execution.provider, h.execution.policy = bindings, provider, policy
+	h.execution.cleanup = compute
+	h.execution.bootstrap, err = agentdbootstrap.New(identity, delivery)
+	if err != nil {
+		return nil, err
 	}
 	h.worker, err = agentdbootstrap.NewWorker(delivery, c.Tenants, 5*time.Second, 5*time.Second, 32, logger)
 	if err != nil {
@@ -388,27 +346,18 @@ func Open(ctx context.Context, path string, database config.Secret, kc config.Ku
 		if !ready {
 			return nil, nil
 		}
-		id := peer.Identity
-		for _, b := range c.Bindings {
-			if b.TenantID == id.TenantID && b.SandboxID == id.SandboxID {
-				return slices.Clone(b.Commands), nil
-			}
-		}
-		if h.demo != nil {
-			return h.demo.plan(id)
-		}
-		return nil, ErrHost
+		return h.execution.plan(peer.Identity)
 	}, BeforeStart: func(ctx context.Context, peer transport.Peer) error {
-		if h.demo != nil && c.Mode == "thinkpixelag" {
-			return h.demo.startRun(ctx, peer.Identity)
+		if c.Mode == "thinkpixelag" {
+			return h.execution.startRun(ctx, peer.Identity)
 		}
 		return nil
 	}, Observe: func(ctx context.Context, f *agentdv1.Envelope) error {
 		if control.IsShutdownObservation(f) {
 			logger.Info("agentd final stop observation", "sandbox_id", f.Binding.SandboxBindingId, "connection_epoch", f.ConnectionEpoch, "managed_process_stopped", string(f.GetObservation().Payload) == control.ShutdownStopped)
 		}
-		if h.demo != nil && f.GetObservation().GetPayloadSchema() == control.TurnEventSchema {
-			err := h.demo.observe(ctx, f)
+		if f.GetObservation().GetPayloadSchema() == control.TurnEventSchema {
+			err := h.execution.observe(ctx, f)
 			if err != nil {
 				reason := "event_processing"
 				event, decodeErr := control.DecodeTurnEvent(f)
@@ -424,18 +373,15 @@ func Open(ctx context.Context, path string, database config.Secret, kc config.Ku
 			}
 			return err
 		}
-		if h.demo != nil && f.GetObservation().GetPayloadSchema() == control.DemoExportSchema {
-			return h.demo.observeExport(ctx, f)
+		if f.GetObservation().GetPayloadSchema() == control.CheckpointExportSchema {
+			return h.execution.observeExport(ctx, f)
 		}
-		if h.demo != nil && f.GetObservation().GetPayloadSchema() == control.ThreadCapability {
-			return h.demo.observeThread(f)
+		if f.GetObservation().GetPayloadSchema() == control.ThreadCapability {
+			return h.execution.observeThread(f)
 		}
 		return nil
 	}}
-	var authorizer transport.Authorizer = admission
-	if h.demo != nil {
-		authorizer = waitForEvidence{h.demo, admission}
-	}
+	authorizer := waitForEvidence{h.execution, admission}
 	handle := func(ctx context.Context, s *grpctransport.Session) error {
 		err := handler.Serve(ctx, s)
 		reason := s.FailureReason()
@@ -463,24 +409,9 @@ func (h *Host) Run(ctx context.Context) error {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- h.worker.Run(ctx) }()
-	maintenance := make(chan struct{})
-	go func() {
-		defer close(maintenance)
-		tick := time.NewTicker(5 * time.Second)
-		defer tick.Stop()
-		for {
-			h.maintain(ctx)
-			select {
-			case <-ctx.Done():
-				return
-			case <-tick.C:
-			}
-		}
-	}()
 	err := h.server.Serve(ctx, h.listener)
 	cancel()
 	workerErr := <-done
-	<-maintenance
 	if err != nil || workerErr != nil {
 		return ErrHost
 	}

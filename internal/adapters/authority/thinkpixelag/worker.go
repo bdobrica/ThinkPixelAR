@@ -67,8 +67,12 @@ var (
 // NewWorker uses a dedicated trust root and mutual TLS. A distinct TLS server
 // name is accepted for an explicit loopback port-forward.
 func NewWorker(endpoint, serverName string, workerID primitives.ID, ca []byte, certificate tls.Certificate) (*Worker, error) {
+	return NewWorkerWithTimeout(endpoint, serverName, workerID, ca, certificate, 10*time.Second)
+}
+
+func NewWorkerWithTimeout(endpoint, serverName string, workerID primitives.ID, ca []byte, certificate tls.Certificate, timeout time.Duration) (*Worker, error) {
 	u, err := url.Parse(endpoint)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Path != "" || u.ForceQuery || u.RawQuery != "" || u.Fragment != "" ||
+	if timeout < time.Second || timeout > time.Minute || err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Path != "" || u.ForceQuery || u.RawQuery != "" || u.Fragment != "" ||
 		serverName == "" || serverName != u.Hostname() && !net.ParseIP(u.Hostname()).IsLoopback() || len(certificate.Certificate) == 0 || certificate.PrivateKey == nil || !validID(workerID) {
 		return nil, authority.ErrUnavailable
 	}
@@ -79,7 +83,7 @@ func NewWorker(endpoint, serverName string, workerID primitives.ID, ca []byte, c
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
 	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: pool, ServerName: serverName, Certificates: []tls.Certificate{certificate}}
-	return &Worker{endpoint, workerID, &http.Client{Transport: transport, Timeout: 10 * time.Second,
+	return &Worker{endpoint, workerID, &http.Client{Transport: transport, Timeout: timeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
 

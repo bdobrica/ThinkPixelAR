@@ -121,7 +121,7 @@ class Collector:
         image_manifest = image.rsplit("@", 1)[1]
         reported_image = container["imageID"].rsplit("@", 1)[-1]
         require(re.fullmatch(r"sha256:[a-f0-9]{64}", reported_image), "guest image has no verified digest")
-        policy = self.config["Demo"]["NetworkPolicy"]
+        policy = self.config["Execution"]["NetworkPolicy"]
         node = self.get("node", self.pin["Node"])
         rc = self.get("runtimeclass", self.runtime_class)
         require(node["metadata"]["uid"] == self.pin["NodeUID"] and rc["metadata"]["uid"] == self.pin["RuntimeClassUID"],
@@ -169,16 +169,17 @@ class Collector:
         def network_probe():
             # Test only the declared endpoints and fixed deny controls. DNS must
             # use the selected private resolver, with no arbitrary forwarding.
-            ar = self.config["Demo"]["Endpoint"].removeprefix("https://").rsplit(":", 1)
-            gw = self.config["Demo"]["ModelEndpoint"].removeprefix("https://").removesuffix("/v1").rsplit(":", 1)
-            dns = self.config["Demo"]["Template"]["dns_server"]
+            execution = self.config["Execution"]
+            ar = execution["Endpoint"].removeprefix("https://").rsplit(":", 1)
+            gw = execution["ModelEndpoint"].removeprefix("https://").removesuffix("/v1").rsplit(":", 1)
+            dns = execution["Template"]["dns_server"]
             require(ipaddress.ip_address(dns).is_private and pod["spec"]["dnsPolicy"] == "None"
                     and pod["spec"]["dnsConfig"]["nameservers"] == [dns], "unexpected guest DNS")
             api = self.get("service", "kubernetes", "default")["spec"]["clusterIP"]
             master_ip = self.api.rsplit("@", 1)[-1]
             allowed = {"ar": [ar[0], ar[1]], "gateway": [gw[0], gw[1] if len(gw) == 2 else "443"]}
-            if self.config["Demo"].get("MCPEndpoint"):
-                mcp = self.config["Demo"]["MCPEndpoint"].removeprefix("https://").removesuffix("/mcp").rsplit(":", 1)
+            if execution.get("MCPEndpoint"):
+                mcp = execution["MCPEndpoint"].removeprefix("https://").removesuffix("/mcp").rsplit(":", 1)
                 allowed["mcp"] = [mcp[0], mcp[1] if len(mcp) == 2 else "443"]
             denied = {"kube_service": [api, "443"], "kube_node": [master_ip, "6443"],
                       "metadata": ["169.254.169.254", "80"], "direct_internet": ["1.1.1.1", "443"]}
