@@ -41,6 +41,34 @@ func TestEventRejectsInvalidEnvelope(t *testing.T) {
 	}
 }
 
+func TestAssistantDeltaPreservesFormatting(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		kind    Type
+		payload string
+		valid   bool
+	}{
+		{"formatted delta", "assistant.message.delta", `{"text":"\nfirst\r\n\tsecond"}`, true},
+		{"escape sequence", "assistant.message.delta", `{"text":"\u001b[0m"}`, false},
+		{"metadata", "assistant.message.delta", `{"text":"ok","other":"\n"}`, false},
+		{"nested text", "assistant.message.delta", `{"other":{"text":"\n"}}`, false},
+		{"non-text event", "assistant.message.completed", `{"text":"\n"}`, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			now := time.Unix(1, 0)
+			e, err := New(id(1), id(2), id(3), id(4), id(5), 7, 2, tt.kind, now, now,
+				SourceHarnessAdapter, Confidential, []byte(tt.payload), Correlation{}, "default", nil)
+			if tt.valid {
+				if err != nil || string(e.Payload()) != tt.payload {
+					t.Fatalf("formatted delta rejected or changed: %v", err)
+				}
+			} else if err != ErrInvalidEvent {
+				t.Fatalf("error = %v", err)
+			}
+		})
+	}
+}
+
 func TestEventRejectsAttemptWithoutExecutionAndUnknownType(t *testing.T) {
 	for _, tc := range []struct {
 		execution, attempt primitives.ID

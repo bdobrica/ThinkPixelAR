@@ -80,7 +80,7 @@ func New(eventID, tenantID, sessionID, executionID, attemptID primitives.ID, seq
 		(attemptID != "" && (!validID(attemptID) || executionID == "")) || sequence == 0 || (aggregateVersion == 0 && !((typeName == "session.created" && executionID == "" && attemptID == "" && sequence == 1) || (typeName == "execution.accepted" && executionID != "" && attemptID == ""))) ||
 		!enum(typeName, types) || !enum(source, sources) || !enum(classification, classifications) ||
 		occurredAt.IsZero() || recordedAt.IsZero() || !validCorrelation(correlation) ||
-		!bounded(retentionPolicy, 128) || (retainUntil != nil && !retainUntil.After(recordedAt)) || validatePayload(payload) != nil {
+		!bounded(retentionPolicy, 128) || (retainUntil != nil && !retainUntil.After(recordedAt)) || validatePayload(payload, typeName == "assistant.message.delta") != nil {
 		return nil, ErrInvalidEvent
 	}
 	copyPayload := append([]byte(nil), payload...)
@@ -125,14 +125,14 @@ func ValidateReference(value string) error {
 	return nil
 }
 
-func validatePayload(value []byte) error {
+func validatePayload(value []byte, assistantDelta bool) error {
 	if len(value) < 2 || len(value) > MaxPayloadBytes {
 		return ErrInvalidEvent
 	}
 	decoder := json.NewDecoder(bytes.NewReader(value))
 	decoder.UseNumber()
 	members := 0
-	if err := consumeJSON(decoder, 0, &members, true); err != nil {
+	if err := consumeJSON(decoder, 0, &members, true, assistantDelta); err != nil {
 		return ErrInvalidEvent
 	}
 	if _, err := decoder.Token(); err != io.EOF {
@@ -141,7 +141,7 @@ func validatePayload(value []byte) error {
 	return nil
 }
 
-func consumeJSON(d *json.Decoder, depth int, members *int, root bool) error {
+func consumeJSON(d *json.Decoder, depth int, members *int, root, multiline bool) error {
 	if depth > maxJSONDepth {
 		return ErrInvalidEvent
 	}
@@ -154,7 +154,9 @@ func consumeJSON(d *json.Decoder, depth int, members *int, root bool) error {
 		if root {
 			return ErrInvalidEvent
 		}
-		if s, ok := token.(string); ok && strings.IndexFunc(s, func(r rune) bool { return unicode.IsControl(r) }) >= 0 {
+		if s, ok := token.(string); ok && strings.IndexFunc(s, func(r rune) bool {
+			return unicode.IsControl(r) && !(multiline && (r == '\n' || r == '\r' || r == '\t'))
+		}) >= 0 {
 			return ErrInvalidEvent
 		}
 		return nil
@@ -182,7 +184,7 @@ func consumeJSON(d *json.Decoder, depth int, members *int, root bool) error {
 			if (root && len(seen) > 64) || *members > maxJSONMembers {
 				return ErrInvalidEvent
 			}
-			if err := consumeJSON(d, depth+1, members, false); err != nil {
+			if err := consumeJSON(d, depth+1, members, false, root && multiline && name == "text"); err != nil {
 				return err
 			}
 		}
@@ -192,7 +194,7 @@ func consumeJSON(d *json.Decoder, depth int, members *int, root bool) error {
 			if *members > maxJSONMembers {
 				return ErrInvalidEvent
 			}
-			if err := consumeJSON(d, depth+1, members, false); err != nil {
+			if err := consumeJSON(d, depth+1, members, false, false); err != nil {
 				return err
 			}
 		}

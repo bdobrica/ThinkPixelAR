@@ -48,7 +48,7 @@ Payload defaults to `Confidential`; credential-like material is `Restricted` and
 
 Hidden chain-of-thought, private reasoning tokens, scratchpad, internal deliberation, logits, and provider reasoning fields are explicitly excluded from every RuntimeEvent, log, trace, artifact, checkpoint, and support export. Adapters emit only user-visible assistant content, structured actions, concise summaries explicitly intended for users, and bounded operational metadata. A vendor field labelled reasoning is dropped unless the adapter contract proves it is user-visible summary content under a registered field.
 
-Payload validation is recursive and occurs before commit and again at external sinks. Invalid UTF-8, duplicate keys, excessive depth/count/size, unknown fields, control characters, and secret canaries fail closed. Raw sandbox payload is never used as a metric label or log field.
+Payload validation is recursive and occurs before commit and again at external sinks. Invalid UTF-8, duplicate keys, excessive depth/count/size, unknown fields, and secret canaries fail closed. The top-level `text` of `assistant.message.delta` preserves line feeds, carriage returns, and tabs as JSON-escaped formatting. All other control characters are rejected. Raw sandbox payload is never used as a metric label or log field.
 
 ## Retention and access
 

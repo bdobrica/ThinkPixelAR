@@ -34,6 +34,7 @@ import (
 	"github.com/bdobrica/ThinkPixelAR/internal/app/agentdserver"
 	"github.com/bdobrica/ThinkPixelAR/internal/app/reconciliation"
 	"github.com/bdobrica/ThinkPixelAR/internal/config"
+	"github.com/bdobrica/ThinkPixelAR/internal/domain/runtimeevent"
 	"github.com/bdobrica/ThinkPixelAR/internal/ports/sandbox"
 	transport "github.com/bdobrica/ThinkPixelAR/internal/ports/sandboxtransport"
 	"github.com/bdobrica/ThinkPixelAR/internal/primitives"
@@ -409,8 +410,17 @@ func Open(ctx context.Context, path string, database config.Secret, kc config.Ku
 		if h.demo != nil && f.GetObservation().GetPayloadSchema() == control.TurnEventSchema {
 			err := h.demo.observe(ctx, f)
 			if err != nil {
+				reason := "event_processing"
+				event, decodeErr := control.DecodeTurnEvent(f)
+				switch {
+				case decodeErr != nil:
+					reason = "candidate_format"
+				case errors.Is(err, runtimeevent.ErrInvalidEvent):
+					reason = "runtime_event_validation"
+				}
 				logger.Warn("agentd turn event rejected", "execution_id", f.Binding.ExecutionId, "attempt_id", f.Binding.AttemptId,
-					"sandbox_id", f.Binding.SandboxBindingId, "connection_epoch", f.ConnectionEpoch, "frame_sequence", f.Sequence)
+					"sandbox_id", f.Binding.SandboxBindingId, "connection_epoch", f.ConnectionEpoch, "frame_sequence", f.Sequence,
+					"reason", reason, "event_type", event.Type, "turn_sequence", event.Sequence)
 			}
 			return err
 		}
