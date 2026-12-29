@@ -119,7 +119,7 @@ func TestPostgresSessionStreamHTTP(t *testing.T) {
 		return caller, nil
 	}
 	reader, _ := eventstream.NewReader(store, clock.UTC{}, access)
-	timing := streamTiming{10 * time.Millisecond, 150 * time.Millisecond, 100 * time.Millisecond, 2 * time.Second}
+	timing := streamTiming{poll: 10 * time.Millisecond, heartbeat: 150 * time.Millisecond, write: 100 * time.Millisecond, query: 5 * time.Second, lifetime: 2 * time.Second}
 	mux := stdhttp.NewServeMux()
 	mux.HandleFunc("GET /v1/sessions/{session_id}/events/stream", sessionStream(reader, auth, &streamLimits{}, timing))
 	server := httptest.NewServer(mux)
@@ -277,14 +277,14 @@ func TestPostgresSessionStreamHTTP(t *testing.T) {
 	request.SetPathValue("session_id", string(view.ID))
 	request.Header.Set("Last-Event-ID", "4")
 	started := time.Now()
-	sessionStream(reader, auth, limits, streamTiming{time.Millisecond, time.Millisecond, 20 * time.Millisecond, time.Second})(stalled, request)
+	sessionStream(reader, auth, limits, streamTiming{poll: time.Millisecond, heartbeat: time.Millisecond, write: 20 * time.Millisecond, query: 5 * time.Second, lifetime: time.Second})(stalled, request)
 	if elapsed := time.Since(started); elapsed > time.Second || elapsed < 15*time.Millisecond || limits.total != 0 || stalled.writes != 1 {
 		t.Fatal("write deadline/quota failure", elapsed, limits.total, stalled.writes)
 	}
 
 	// Bound the lifetime even for an authorized idle consumer.
 	shortMux := stdhttp.NewServeMux()
-	shortMux.HandleFunc("GET /v1/sessions/{session_id}/events/stream", sessionStream(reader, auth, &streamLimits{}, streamTiming{time.Millisecond, 5 * time.Millisecond, 20 * time.Millisecond, 30 * time.Millisecond}))
+	shortMux.HandleFunc("GET /v1/sessions/{session_id}/events/stream", sessionStream(reader, auth, &streamLimits{}, streamTiming{poll: time.Millisecond, heartbeat: 5 * time.Millisecond, write: 20 * time.Millisecond, query: 5 * time.Second, lifetime: 30 * time.Millisecond}))
 	short := httptest.NewServer(shortMux)
 	defer short.Close()
 	r, _ := stdhttp.NewRequest("GET", fmt.Sprintf("%s/v1/sessions/%s/events/stream", short.URL, view.ID), nil)

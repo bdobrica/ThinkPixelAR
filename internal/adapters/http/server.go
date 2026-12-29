@@ -92,8 +92,9 @@ func NewServer(o Options) (*Server, error) {
 	}
 	mux := stdhttp.NewServeMux()
 	limits := &streamLimits{}
-	mux.HandleFunc("GET /v1/sessions/{session_id}/events/stream", sessionStream(o.SessionEvents, o.AuthenticateSession, limits, defaultStreamTiming))
-	mux.HandleFunc("GET /v1/executions/{execution_id}/events/stream", executionStream(o.ExecutionEvents, o.AuthenticateSession, limits, defaultStreamTiming))
+	timing := streamTimingFromConfig(o.Config)
+	mux.HandleFunc("GET /v1/sessions/{session_id}/events/stream", sessionStream(o.SessionEvents, o.AuthenticateSession, limits, timing))
+	mux.HandleFunc("GET /v1/executions/{execution_id}/events/stream", executionStream(o.ExecutionEvents, o.AuthenticateSession, limits, timing))
 	mux.HandleFunc("POST /v1/executions/{execution_id}/signals", signalExecution(o.ExecutionSignals, o.AuthenticateSession))
 	mux.HandleFunc("GET /v1/executions/{execution_id}", getExecution(o.ExecutionReader, o.AuthenticateSession))
 	mux.HandleFunc("POST /v1/sessions/{session_id}/executions", createExecution(o.Executions, o.AuthenticateSession))

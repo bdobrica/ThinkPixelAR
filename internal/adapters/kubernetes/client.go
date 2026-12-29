@@ -54,7 +54,14 @@ func connect(c config.Kubernetes, inCluster func() (*rest.Config, error), develo
 		return Connection{}, errors.New("kubernetes requires a verified HTTPS endpoint")
 	}
 	rc.Timeout = c.APITimeout
-	rc.QPS, rc.Burst = 50, 100
+	qps, burst := c.QPS, c.Burst
+	if qps == 0 {
+		qps = config.DefaultKubernetesQPS
+	}
+	if burst == 0 {
+		burst = config.DefaultKubernetesBurst
+	}
+	rc.QPS, rc.Burst = qps, burst
 	rc.UserAgent = "thinkpixelar"
 	client, err := dynamic.NewForConfig(rc)
 	if err != nil {

@@ -15,6 +15,7 @@ import (
 
 	"github.com/bdobrica/ThinkPixelAR/internal/app/eventstream"
 	"github.com/bdobrica/ThinkPixelAR/internal/app/session"
+	"github.com/bdobrica/ThinkPixelAR/internal/config"
 	"github.com/bdobrica/ThinkPixelAR/internal/primitives"
 )
 
@@ -58,9 +59,29 @@ func (l *streamLimits) acquire(tenant, principal, ip string) (func(), bool) {
 	}, true
 }
 
-type streamTiming struct{ poll, heartbeat, write, lifetime time.Duration }
+type streamTiming struct{ poll, heartbeat, write, query, lifetime time.Duration }
 
-var defaultStreamTiming = streamTiming{time.Second, 15 * time.Second, 5 * time.Second, 15 * time.Minute}
+var defaultStreamTiming = streamTiming{time.Second, 15 * time.Second, 5 * time.Second, 5 * time.Second, 15 * time.Minute}
+
+func streamTimingFromConfig(c config.HTTPConfig) streamTiming {
+	t := defaultStreamTiming
+	if c.StreamPollInterval > 0 {
+		t.poll = c.StreamPollInterval.Duration()
+	}
+	if c.StreamHeartbeatInterval > 0 {
+		t.heartbeat = c.StreamHeartbeatInterval.Duration()
+	}
+	if c.StreamWriteTimeout > 0 {
+		t.write = c.StreamWriteTimeout.Duration()
+	}
+	if c.StreamQueryTimeout > 0 {
+		t.query = c.StreamQueryTimeout.Duration()
+	}
+	if c.StreamLifetime > 0 {
+		t.lifetime = c.StreamLifetime.Duration()
+	}
+	return t
+}
 
 func sessionStream(reader *eventstream.Reader, authenticate SessionAuthentication, limits *streamLimits, timing streamTiming) stdhttp.HandlerFunc {
 	var next eventNext
@@ -124,7 +145,11 @@ func eventStream(read eventNext, pathKey string, authenticate SessionAuthenticat
 			if err != nil || current != caller {
 				return eventstream.Result{}, eventstream.ErrNotFound
 			}
-			queryCtx, done := context.WithTimeout(ctx, 5*time.Second)
+			queryTimeout := timing.query
+			if queryTimeout <= 0 {
+				queryTimeout = defaultStreamTiming.query
+			}
+			queryCtx, done := context.WithTimeout(ctx, queryTimeout)
 			defer done()
 			return read(queryCtx, caller, id, after)
 		}

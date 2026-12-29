@@ -33,6 +33,122 @@ func TestRuntimeSettingsFileAndEnvironment(t *testing.T) {
 	}
 }
 
+func TestExtendedConfigFileAndEnvironmentParity(t *testing.T) {
+	approval := `{"runtime_id":"rt-1","agent_id":"ag-1","agent_version_id":"v1","manifest":{},"manifest_digest":"sha256:00","profile":{},"profile_digest":"sha256:00","implementation":{},"policy_digest":"sha256:00","qualification_digest":"sha256:00"}`
+	token := "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	file := `{
+		"environment": "development",
+		"logging": {"level": "warn"},
+		"http": {
+			"listen_address": "127.0.0.1:8080",
+			"stream_poll_interval": "2s",
+			"stream_heartbeat_interval": "20s",
+			"stream_write_timeout": "8s",
+			"stream_query_timeout": "12s",
+			"stream_lifetime": "20m"
+		},
+		"database": {
+			"url": "postgres://user:pass@db/ar",
+			"max_open_conns": 16,
+			"max_idle_conns": 6
+		},
+		"authentication": {
+			"mode": "local",
+			"token": "` + token + `",
+			"tenant_id": "018bcfe5-6800-7000-8000-000000000001",
+			"subject": "operator",
+			"expires_at": "2030-01-01T00:00:00Z"
+		},
+		"kubernetes": {
+			"mode": "development",
+			"kubeconfig": "/etc/ar/kubeconfig",
+			"context": "homelab",
+			"namespace": "sandbox-file",
+			"api_timeout": "20s",
+			"qps": 25,
+			"burst": 60
+		},
+		"runtime": {
+			"work_poll_interval": "2s",
+			"ag_heartbeat_interval": "15s",
+			"local_grant_duration": "5m",
+			"local_max_grant_duration": "30m",
+			"harness_stop_grace": "1500ms",
+			"harness_kill_wait": "1500ms",
+			"cleanup_interval": "10s",
+			"cleanup_budget": "12s",
+			"cleanup_batch_size": 16,
+			"agentd_max_connections": 12,
+			"llmgw_rate_limit_per_minute": 24
+		}
+	}`
+	cfg, err := Load(Options{
+		FilePath: "config.json",
+		ReadFile: func(path string) ([]byte, error) {
+			switch path {
+			case "config.json":
+				return []byte(file), nil
+			case "sessions.json":
+				return []byte(approval), nil
+			default:
+				return nil, errors.New("unexpected file")
+			}
+		},
+		LookupEnv: environment(map[string]string{
+			EnvLogLevel:                                "debug",
+			EnvDatabaseMaxOpenConns:                    "20",
+			EnvDatabaseMaxIdleConns:                    "10",
+			EnvStreamQueryTimeout:                      "15s",
+			EnvKubernetesNamespace:                     "sandbox-env",
+			EnvKubernetesQPS:                           "40",
+			EnvLocalSessionsFile:                       "sessions.json",
+			"THINKPIXELAR_AG_HEARTBEAT_INTERVAL":       "12s",
+			"THINKPIXELAR_AGENTD_MAX_CONNECTIONS":      "16",
+			"THINKPIXELAR_LLMGW_RATE_LIMIT_PER_MINUTE": "30",
+		}),
+	})
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.Logging.Level != LogLevelDebug {
+		t.Fatalf("Logging.Level = %q", cfg.Logging.Level)
+	}
+	if cfg.Database.MaxOpenConns != 20 || cfg.Database.MaxIdleConns != 10 {
+		t.Fatalf("Database pool = %+v", cfg.Database)
+	}
+	if cfg.HTTP.StreamPollInterval.Duration() != 2*time.Second || cfg.HTTP.StreamQueryTimeout.Duration() != 15*time.Second || cfg.HTTP.StreamLifetime.Duration() != 20*time.Minute {
+		t.Fatalf("HTTP stream = %+v", cfg.HTTP)
+	}
+	kc, err := cfg.KubernetesConfig()
+	if err != nil || kc.Namespace != "sandbox-env" || kc.Kubeconfig != "/etc/ar/kubeconfig" || kc.Context != "homelab" || kc.APITimeout != 20*time.Second || kc.QPS != 40 || kc.Burst != 60 {
+		t.Fatalf("Kubernetes = %+v, err = %v", kc, err)
+	}
+	if cfg.LocalSessions == nil || cfg.LocalSessions.RuntimeID != "rt-1" {
+		t.Fatalf("LocalSessions = %+v", cfg.LocalSessions)
+	}
+	r := cfg.Runtime
+	if r.WorkPollInterval.Duration() != 2*time.Second || r.AGHeartbeatInterval.Duration() != 12*time.Second ||
+		r.LocalGrantDuration.Duration() != 5*time.Minute || r.LocalMaxGrantDuration.Duration() != 30*time.Minute ||
+		r.HarnessStopGrace.Duration() != 1500*time.Millisecond || r.HarnessKillWait.Duration() != 1500*time.Millisecond ||
+		r.CleanupInterval.Duration() != 10*time.Second || r.CleanupBudget.Duration() != 12*time.Second ||
+		r.CleanupBatchSize != 16 || r.AgentdMaxConnections != 16 || r.LLMGWRateLimitPerMinute != 30 {
+		t.Fatalf("Runtime = %+v", r)
+	}
+	for name, env := range map[string]map[string]string{
+		"invalid log level":          {EnvLogLevel: "trace"},
+		"idle exceeds open":          {EnvDatabaseMaxOpenConns: "4", EnvDatabaseMaxIdleConns: "5"},
+		"harness stop+kill too high": {"THINKPIXELAR_HARNESS_STOP_GRACE": "3s", "THINKPIXELAR_HARNESS_KILL_WAIT": "2s"},
+		"local max below default":    {"THINKPIXELAR_LOCAL_GRANT_DURATION": "20m", "THINKPIXELAR_LOCAL_MAX_GRANT_DURATION": "10m"},
+		"invalid rate limit":         {"THINKPIXELAR_LLMGW_RATE_LIMIT_PER_MINUTE": "0"},
+		"invalid max connections":    {"THINKPIXELAR_AGENTD_MAX_CONNECTIONS": "0"},
+		"invalid stream query":       {EnvStreamQueryTimeout: "500ms"},
+	} {
+		if _, err := Load(Options{LookupEnv: environment(env)}); err == nil {
+			t.Errorf("%s: accepted invalid configuration", name)
+		}
+	}
+}
+
 func TestLoadDefaults(t *testing.T) {
 	config, err := Load(Options{LookupEnv: environment(nil)})
 	if err != nil {

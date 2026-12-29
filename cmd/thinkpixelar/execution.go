@@ -14,7 +14,7 @@ import (
 )
 
 func (w *runtimeWorker) runExecutions(ctx context.Context, h *agentdhost.Host) error {
-	tick := time.NewTicker(time.Second)
+	tick := time.NewTicker(w.settings.WorkPollInterval.Duration())
 	defer tick.Stop()
 	for {
 		select {

@@ -22,15 +22,23 @@ const (
 	maxDatabaseURLBytes   = 8 << 10
 	maxListenAddressBytes = 255
 
-	EnvConfigFile        = "THINKPIXELAR_CONFIG_FILE"
-	EnvEnvironment       = "THINKPIXELAR_ENVIRONMENT"
-	EnvListenAddress     = "THINKPIXELAR_HTTP_LISTEN_ADDRESS"
-	EnvReadHeaderTimeout = "THINKPIXELAR_HTTP_READ_HEADER_TIMEOUT"
-	EnvReadTimeout       = "THINKPIXELAR_HTTP_READ_TIMEOUT"
-	EnvWriteTimeout      = "THINKPIXELAR_HTTP_WRITE_TIMEOUT"
-	EnvIdleTimeout       = "THINKPIXELAR_HTTP_IDLE_TIMEOUT"
-	EnvShutdownTimeout   = "THINKPIXELAR_HTTP_SHUTDOWN_TIMEOUT"
-	EnvDatabaseURL       = "THINKPIXELAR_DATABASE_URL"
+	EnvConfigFile              = "THINKPIXELAR_CONFIG_FILE"
+	EnvLocalSessionsFile       = "THINKPIXELAR_LOCAL_SESSIONS_FILE"
+	EnvEnvironment             = "THINKPIXELAR_ENVIRONMENT"
+	EnvListenAddress           = "THINKPIXELAR_HTTP_LISTEN_ADDRESS"
+	EnvReadHeaderTimeout       = "THINKPIXELAR_HTTP_READ_HEADER_TIMEOUT"
+	EnvReadTimeout             = "THINKPIXELAR_HTTP_READ_TIMEOUT"
+	EnvWriteTimeout            = "THINKPIXELAR_HTTP_WRITE_TIMEOUT"
+	EnvIdleTimeout             = "THINKPIXELAR_HTTP_IDLE_TIMEOUT"
+	EnvShutdownTimeout         = "THINKPIXELAR_HTTP_SHUTDOWN_TIMEOUT"
+	EnvStreamPollInterval      = "THINKPIXELAR_HTTP_STREAM_POLL_INTERVAL"
+	EnvStreamHeartbeatInterval = "THINKPIXELAR_HTTP_STREAM_HEARTBEAT_INTERVAL"
+	EnvStreamWriteTimeout      = "THINKPIXELAR_HTTP_STREAM_WRITE_TIMEOUT"
+	EnvStreamQueryTimeout      = "THINKPIXELAR_HTTP_STREAM_QUERY_TIMEOUT"
+	EnvStreamLifetime          = "THINKPIXELAR_HTTP_STREAM_LIFETIME"
+	EnvDatabaseURL             = "THINKPIXELAR_DATABASE_URL"
+	EnvDatabaseMaxOpenConns    = "THINKPIXELAR_DATABASE_MAX_OPEN_CONNS"
+	EnvDatabaseMaxIdleConns    = "THINKPIXELAR_DATABASE_MAX_IDLE_CONNS"
 )
 
 // Environment selects validation rules appropriate to the deployment.
@@ -97,24 +105,33 @@ func redactedValue(value string) string {
 // Config is the process-level configuration owned by ThinkPixelAR.
 type Config struct {
 	Environment    Environment                    `json:"environment"`
+	Logging        LoggingConfig                  `json:"logging"`
 	HTTP           HTTPConfig                     `json:"http"`
 	Database       DatabaseConfig                 `json:"database"`
 	Authentication AuthenticationConfig           `json:"authentication"`
+	Kubernetes     *KubernetesConfig              `json:"kubernetes,omitempty"`
 	LocalSessions  *sessionruntimes.LocalApproval `json:"local_sessions,omitempty"`
 	Runtime        RuntimeSettings                `json:"runtime"`
 }
 
 type HTTPConfig struct {
-	ListenAddress     string   `json:"listen_address"`
-	ReadHeaderTimeout Duration `json:"read_header_timeout"`
-	ReadTimeout       Duration `json:"read_timeout"`
-	WriteTimeout      Duration `json:"write_timeout"`
-	IdleTimeout       Duration `json:"idle_timeout"`
-	ShutdownTimeout   Duration `json:"shutdown_timeout"`
+	ListenAddress           string   `json:"listen_address"`
+	ReadHeaderTimeout       Duration `json:"read_header_timeout"`
+	ReadTimeout             Duration `json:"read_timeout"`
+	WriteTimeout            Duration `json:"write_timeout"`
+	IdleTimeout             Duration `json:"idle_timeout"`
+	ShutdownTimeout         Duration `json:"shutdown_timeout"`
+	StreamPollInterval      Duration `json:"stream_poll_interval"`
+	StreamHeartbeatInterval Duration `json:"stream_heartbeat_interval"`
+	StreamWriteTimeout      Duration `json:"stream_write_timeout"`
+	StreamQueryTimeout      Duration `json:"stream_query_timeout"`
+	StreamLifetime          Duration `json:"stream_lifetime"`
 }
 
 type DatabaseConfig struct {
-	URL Secret `json:"url"`
+	URL          Secret `json:"url"`
+	MaxOpenConns int    `json:"max_open_conns"`
+	MaxIdleConns int    `json:"max_idle_conns"`
 }
 
 // Default returns conservative local-development defaults. Production
@@ -122,15 +139,25 @@ type DatabaseConfig struct {
 func Default() Config {
 	return Config{
 		Environment:    EnvironmentDevelopment,
+		Logging:        defaultLoggingConfig(),
 		Authentication: AuthenticationConfig{Mode: AuthenticationDisabled},
 		Runtime:        defaultRuntimeSettings(),
+		Database: DatabaseConfig{
+			MaxOpenConns: 8,
+			MaxIdleConns: 4,
+		},
 		HTTP: HTTPConfig{
-			ListenAddress:     "127.0.0.1:8080",
-			ReadHeaderTimeout: Duration(5 * time.Second),
-			ReadTimeout:       Duration(30 * time.Second),
-			WriteTimeout:      Duration(30 * time.Second),
-			IdleTimeout:       Duration(2 * time.Minute),
-			ShutdownTimeout:   Duration(30 * time.Second),
+			ListenAddress:           "127.0.0.1:8080",
+			ReadHeaderTimeout:       Duration(5 * time.Second),
+			ReadTimeout:             Duration(30 * time.Second),
+			WriteTimeout:            Duration(30 * time.Second),
+			IdleTimeout:             Duration(2 * time.Minute),
+			ShutdownTimeout:         Duration(30 * time.Second),
+			StreamPollInterval:      Duration(time.Second),
+			StreamHeartbeatInterval: Duration(15 * time.Second),
+			StreamWriteTimeout:      Duration(5 * time.Second),
+			StreamQueryTimeout:      Duration(5 * time.Second),
+			StreamLifetime:          Duration(15 * time.Minute),
 		},
 	}
 }
@@ -160,24 +187,12 @@ func Load(options Options) (Config, error) {
 		path, _ = lookupEnv(EnvConfigFile)
 	}
 	if path != "" {
-		data, err := readFile(path)
-		if err != nil {
-			return Config{}, fmt.Errorf("read configuration file: %w", err)
-		}
-		if len(data) > maxConfigFileBytes {
-			return Config{}, errors.New("configuration file exceeds 1 MiB")
-		}
-		decoder := json.NewDecoder(bytes.NewReader(data))
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&result); err != nil {
-			return Config{}, fmt.Errorf("decode configuration file: %w", err)
-		}
-		if err := decoder.Decode(&struct{}{}); err != io.EOF {
-			return Config{}, errors.New("decode configuration file: trailing data")
+		if err := decodeStrictJSONFile(path, readFile, &result, "configuration file"); err != nil {
+			return Config{}, err
 		}
 	}
 
-	if err := applyEnvironment(&result, lookupEnv); err != nil {
+	if err := applyEnvironment(&result, lookupEnv, readFile); err != nil {
 		return Config{}, err
 	}
 	if err := result.Validate(); err != nil {
@@ -186,11 +201,58 @@ func Load(options Options) (Config, error) {
 	return result, nil
 }
 
-func applyEnvironment(config *Config, lookup func(string) (string, bool)) error {
+func decodeStrictJSONFile(path string, readFile func(string) ([]byte, error), target any, label string) error {
+	data, err := readFile(path)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", label, err)
+	}
+	if len(data) > maxConfigFileBytes {
+		return fmt.Errorf("%s exceeds 1 MiB", label)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(target); err != nil {
+		return fmt.Errorf("decode %s: %w", label, err)
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		return fmt.Errorf("decode %s: trailing data", label)
+	}
+	return nil
+}
+
+func applyEnvironment(config *Config, lookup func(string) (string, bool), readFile func(string) ([]byte, error)) error {
 	stringValue(lookup, EnvEnvironment, func(value string) { config.Environment = Environment(value) })
+	applyLoggingEnvironment(&config.Logging, lookup)
 	stringValue(lookup, EnvListenAddress, func(value string) { config.HTTP.ListenAddress = value })
 	stringValue(lookup, EnvDatabaseURL, func(value string) { config.Database.URL = NewSecret(value) })
 	applyAuthenticationEnvironment(&config.Authentication, lookup)
+
+	if value, ok := lookup(EnvDatabaseMaxOpenConns); ok {
+		parsed, err := strconv.Atoi(value)
+		if err != nil {
+			return fmt.Errorf("parse %s: invalid integer", EnvDatabaseMaxOpenConns)
+		}
+		config.Database.MaxOpenConns = parsed
+	}
+	if value, ok := lookup(EnvDatabaseMaxIdleConns); ok {
+		parsed, err := strconv.Atoi(value)
+		if err != nil {
+			return fmt.Errorf("parse %s: invalid integer", EnvDatabaseMaxIdleConns)
+		}
+		config.Database.MaxIdleConns = parsed
+	}
+
+	if value, ok := lookup(EnvLocalSessionsFile); ok {
+		if value == "" {
+			config.LocalSessions = nil
+		} else {
+			var approval sessionruntimes.LocalApproval
+			if err := decodeStrictJSONFile(value, readFile, &approval, "local sessions file"); err != nil {
+				return err
+			}
+			config.LocalSessions = &approval
+		}
+	}
 
 	durations := []struct {
 		name   string
@@ -201,6 +263,11 @@ func applyEnvironment(config *Config, lookup func(string) (string, bool)) error 
 		{EnvWriteTimeout, &config.HTTP.WriteTimeout},
 		{EnvIdleTimeout, &config.HTTP.IdleTimeout},
 		{EnvShutdownTimeout, &config.HTTP.ShutdownTimeout},
+		{EnvStreamPollInterval, &config.HTTP.StreamPollInterval},
+		{EnvStreamHeartbeatInterval, &config.HTTP.StreamHeartbeatInterval},
+		{EnvStreamWriteTimeout, &config.HTTP.StreamWriteTimeout},
+		{EnvStreamQueryTimeout, &config.HTTP.StreamQueryTimeout},
+		{EnvStreamLifetime, &config.HTTP.StreamLifetime},
 	}
 	for _, item := range durations {
 		if value, ok := lookup(item.name); ok {
@@ -211,6 +278,9 @@ func applyEnvironment(config *Config, lookup func(string) (string, bool)) error 
 			*item.target = Duration(parsed)
 		}
 	}
+	if err := applyKubernetesEnvironment(&config.Kubernetes, lookup); err != nil {
+		return err
+	}
 	return config.Runtime.configure(lookup)
 }
 
@@ -220,6 +290,15 @@ func stringValue(lookup func(string) (string, bool), name string, set func(strin
 	}
 }
 
+// KubernetesConfig returns the validated Kubernetes connection configuration.
+func (c Config) KubernetesConfig() (Kubernetes, error) {
+	if c.Kubernetes == nil {
+		return Kubernetes{}, errors.New("kubernetes configuration is required")
+	}
+	k := c.Kubernetes.ToKubernetes()
+	return k, k.Validate()
+}
+
 // Validate rejects ambiguous or unsafe configurations.
 func (c Config) Validate() error {
 	switch c.Environment {
@@ -227,11 +306,19 @@ func (c Config) Validate() error {
 	default:
 		return errors.New("environment must be development, test, or production")
 	}
+	if err := c.Logging.Validate(); err != nil {
+		return err
+	}
 	if err := c.validateAuthentication(); err != nil {
 		return err
 	}
 	if c.LocalSessions != nil && (c.Authentication.Mode != AuthenticationLocal || !c.Database.URL.IsSet()) {
 		return errors.New("local_sessions requires local authentication and a database URL")
+	}
+	if c.Kubernetes != nil {
+		if err := c.Kubernetes.ToKubernetes().Validate(); err != nil {
+			return err
+		}
 	}
 
 	host, port, err := net.SplitHostPort(c.HTTP.ListenAddress)
@@ -262,40 +349,62 @@ func (c Config) Validate() error {
 			return errors.New("database.url must be a postgres URL with host and database name")
 		}
 	}
+	if c.Database.MaxOpenConns < 1 || c.Database.MaxOpenConns > 256 {
+		return errors.New("database.max_open_conns must be between 1 and 256")
+	}
+	if c.Database.MaxIdleConns < 0 || c.Database.MaxIdleConns > c.Database.MaxOpenConns {
+		return errors.New("database.max_idle_conns must be between 0 and database.max_open_conns")
+	}
 
 	durations := []struct {
-		name  string
-		value Duration
+		name     string
+		value    Duration
+		min, max time.Duration
 	}{
-		{"http.read_header_timeout", c.HTTP.ReadHeaderTimeout},
-		{"http.read_timeout", c.HTTP.ReadTimeout},
-		{"http.write_timeout", c.HTTP.WriteTimeout},
-		{"http.idle_timeout", c.HTTP.IdleTimeout},
-		{"http.shutdown_timeout", c.HTTP.ShutdownTimeout},
+		{"http.read_header_timeout", c.HTTP.ReadHeaderTimeout, time.Nanosecond, 10 * time.Minute},
+		{"http.read_timeout", c.HTTP.ReadTimeout, time.Nanosecond, 10 * time.Minute},
+		{"http.write_timeout", c.HTTP.WriteTimeout, time.Nanosecond, 10 * time.Minute},
+		{"http.idle_timeout", c.HTTP.IdleTimeout, time.Nanosecond, 10 * time.Minute},
+		{"http.shutdown_timeout", c.HTTP.ShutdownTimeout, time.Nanosecond, 10 * time.Minute},
+		{"http.stream_poll_interval", c.HTTP.StreamPollInterval, 100 * time.Millisecond, 30 * time.Second},
+		{"http.stream_heartbeat_interval", c.HTTP.StreamHeartbeatInterval, time.Second, 5 * time.Minute},
+		{"http.stream_write_timeout", c.HTTP.StreamWriteTimeout, time.Second, 2 * time.Minute},
+		{"http.stream_query_timeout", c.HTTP.StreamQueryTimeout, time.Second, time.Minute},
+		{"http.stream_lifetime", c.HTTP.StreamLifetime, 10 * time.Second, time.Hour},
 	}
 	for _, item := range durations {
 		if item.value <= 0 {
 			return fmt.Errorf("%s must be positive", item.name)
 		}
-		if time.Duration(item.value) > 10*time.Minute {
-			return fmt.Errorf("%s must not exceed 10m", item.name)
+		d := item.value.Duration()
+		if d < item.min || d > item.max {
+			return fmt.Errorf("%s must be between %s and %s", item.name, item.min, item.max)
 		}
 	}
 	return nil
 }
 
-// RedactText removes exact loaded secret values from a diagnostic string.
-func (c Config) RedactText(value string) string {
+// Secrets returns exact loaded secret values for log redaction.
+func (c Config) Secrets() []string {
+	var secrets []string
 	if c.Authentication.Token.IsSet() {
-		value = strings.ReplaceAll(value, c.Authentication.Token.Reveal(), "[REDACTED]")
+		secrets = append(secrets, c.Authentication.Token.Reveal())
 	}
 	if c.Database.URL.IsSet() {
-		value = strings.ReplaceAll(value, c.Database.URL.Reveal(), "[REDACTED]")
+		secrets = append(secrets, c.Database.URL.Reveal())
 		if databaseURL, err := url.Parse(c.Database.URL.Reveal()); err == nil && databaseURL.User != nil {
 			if password, ok := databaseURL.User.Password(); ok && password != "" {
-				value = strings.ReplaceAll(value, password, "[REDACTED]")
+				secrets = append(secrets, password)
 			}
 		}
+	}
+	return secrets
+}
+
+// RedactText removes exact loaded secret values from a diagnostic string.
+func (c Config) RedactText(value string) string {
+	for _, secret := range c.Secrets() {
+		value = strings.ReplaceAll(value, secret, "[REDACTED]")
 	}
 	return value
 }

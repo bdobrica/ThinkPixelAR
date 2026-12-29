@@ -147,7 +147,7 @@ func newExecutionRuntime(c Config, conn kube.Connection, settings config.Runtime
 		return nil, err
 	}
 	defer clear(raw)
-	keys, err := llmgw.NewKeysWithTimeouts(d.GatewayAdminURL, d.Model, string(bytes.TrimSpace(raw)), settings.MintTimeout.Duration(), settings.RevokeTimeout.Duration())
+	keys, err := llmgw.NewKeysWithConfig(d.GatewayAdminURL, d.Model, string(bytes.TrimSpace(raw)), settings.MintTimeout.Duration(), settings.RevokeTimeout.Duration(), settings.LLMGWRateLimitPerMinute)
 	if err != nil {
 		return nil, err
 	}
@@ -372,7 +372,7 @@ func (h *Host) RunTurn(ctx context.Context, w postgres.ExecutionMaterialization,
 		Binding: &agentdv1.Binding{TenantId: string(scope.TenantID), SessionId: string(scope.SessionID), ExecutionId: string(scope.ExecutionID),
 			AttemptId: string(scope.AttemptID), SandboxBindingId: string(scope.SandboxID), SessionGeneration: scope.Generation},
 		Protocol: &agentdv1.VersionRange{Major: protocol.Major, MaximumMinor: protocol.Minor}, Limits: protocol.HardLimits(),
-		Harness:      agentd.HarnessConfig{Argv: codex.Command(), WorkingDirectory: "/workspace", StartTimeoutMS: uint32(l.settings.HarnessStartTimeout.Duration().Milliseconds()), StopGraceMS: 1000, KillWaitMS: 1000},
+		Harness:      agentd.HarnessConfig{Argv: codex.Command(), WorkingDirectory: "/workspace", StartTimeoutMS: uint32(l.settings.HarnessStartTimeout.Duration().Milliseconds()), StopGraceMS: uint32(l.settings.HarnessStopGrace.Duration().Milliseconds()), KillWaitMS: uint32(l.settings.HarnessKillWait.Duration().Milliseconds())},
 		Capabilities: caps, RequiredCapabilities: caps}
 	if export || restore != nil {
 		c.WorkspaceFile = w.ArtifactFile

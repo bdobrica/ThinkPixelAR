@@ -28,6 +28,7 @@ type Keys struct {
 	base, model, token         string
 	client                     *http.Client
 	mintTimeout, revokeTimeout time.Duration
+	rateLimit                  int
 }
 
 type Key struct {
@@ -43,12 +44,17 @@ func (k Key) GoString() string   { return k.String() }
 // NewKeys requires HTTPS or an explicit loopback tunnel for the trusted admin
 // connection. Redirects and ambient proxy configuration are disabled.
 func NewKeys(base, model, token string) (*Keys, error) {
-	return NewKeysWithTimeouts(base, model, token, 25*time.Second, 10*time.Second)
+	return NewKeysWithConfig(base, model, token, 25*time.Second, 10*time.Second, 12)
 }
 
 func NewKeysWithTimeouts(base, model, token string, mintTimeout, revokeTimeout time.Duration) (*Keys, error) {
+	return NewKeysWithConfig(base, model, token, mintTimeout, revokeTimeout, 12)
+}
+
+func NewKeysWithConfig(base, model, token string, mintTimeout, revokeTimeout time.Duration, rateLimitPerMinute int) (*Keys, error) {
 	u, err := url.Parse(base)
 	if mintTimeout < time.Second || mintTimeout > time.Minute || revokeTimeout < time.Second || revokeTimeout > time.Minute ||
+		rateLimitPerMinute < 1 || rateLimitPerMinute > 600 ||
 		err != nil || u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(base, "#") ||
 		!(u.Scheme == "https" || u.Scheme == "http" && net.ParseIP(u.Hostname()).IsLoopback()) ||
 		!modelID.MatchString(model) || !credential.MatchString(token) && !validAdminToken(token) {
@@ -59,7 +65,7 @@ func NewKeysWithTimeouts(base, model, token string, mintTimeout, revokeTimeout t
 	// Allow time for the gateway to acknowledge a durable key creation.
 	// Mint is still single-attempt, and the caller can shorten this budget.
 	return &Keys{base, model, token, &http.Client{Transport: transport,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, mintTimeout, revokeTimeout}, nil
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, mintTimeout, revokeTimeout, rateLimitPerMinute}, nil
 }
 
 func validAdminToken(token string) bool {
@@ -91,7 +97,7 @@ func (k *Keys) Mint(ctx context.Context, tenant, execution primitives.ID, deadli
 		Rate    int               `json:"rate_limit_per_minute"`
 		Expires time.Time         `json:"expires_at"`
 		Tags    map[string]string `json:"tags"`
-	}{"thinkpixelar-" + string(execution), []string{k.model}, 12, deadline, map[string]string{"tenant_id": string(tenant), "execution_id": string(execution)}})
+	}{"thinkpixelar-" + string(execution), []string{k.model}, k.rateLimit, deadline, map[string]string{"tenant_id": string(tenant), "execution_id": string(execution)}})
 	ctx, cancel := context.WithTimeout(ctx, k.mintTimeout)
 	defer cancel()
 	res, err := k.call(ctx, http.MethodPost, "/admin/keys", body)

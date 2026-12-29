@@ -33,13 +33,14 @@ type governedAuthorityConfig struct {
 }
 
 type governedAuthority struct {
-	config     governedAuthorityConfig
-	worker     *thinkpixelag.Worker
-	resolution sessionruntimes.Resolution
-	profile    runtimeprofile.Profile
-	tenant     primitives.ID
-	mu         sync.Mutex
-	runs       map[primitives.ID]*governedAuthorityRun
+	config            governedAuthorityConfig
+	worker            *thinkpixelag.Worker
+	resolution        sessionruntimes.Resolution
+	profile           runtimeprofile.Profile
+	tenant            primitives.ID
+	heartbeatInterval time.Duration
+	mu                sync.Mutex
+	runs              map[primitives.ID]*governedAuthorityRun
 }
 
 type governedAuthorityRun struct {
@@ -52,7 +53,7 @@ type governedAuthorityRun struct {
 	bound       *postgres.ExecutionMaterialization // Protected by the owner's mutex.
 }
 
-func openGovernedAuthority(c governedAuthorityConfig, resolution sessionruntimes.Resolution, profile runtimeprofile.Profile, tenant primitives.ID, requestTimeout time.Duration) (*governedAuthority, error) {
+func openGovernedAuthority(c governedAuthorityConfig, resolution sessionruntimes.Resolution, profile runtimeprofile.Profile, tenant primitives.ID, requestTimeout, heartbeatInterval time.Duration) (*governedAuthority, error) {
 	dir, dirErr := os.Lstat(c.ToolCredentialDirectory)
 	if _, err := primitives.ParseID(string(c.SubjectID)); err != nil || !filepath.IsAbs(c.ToolCredentialDirectory) ||
 		dirErr != nil || !dir.IsDir() || dir.Mode().Perm() != 0700 || c.MaxRunSeconds == 0 || c.ToolCalls == 0 {
@@ -100,7 +101,10 @@ func openGovernedAuthority(c governedAuthorityConfig, resolution sessionruntimes
 	if err != nil {
 		return nil, err
 	}
-	return &governedAuthority{config: c, worker: worker, resolution: resolution, profile: profile, tenant: tenant, runs: make(map[primitives.ID]*governedAuthorityRun)}, nil
+	if heartbeatInterval <= 0 {
+		heartbeatInterval = 10 * time.Second
+	}
+	return &governedAuthority{config: c, worker: worker, resolution: resolution, profile: profile, tenant: tenant, heartbeatInterval: heartbeatInterval, runs: make(map[primitives.ID]*governedAuthorityRun)}, nil
 }
 
 func (*governedAuthority) Identity() authority.Identity {
@@ -203,7 +207,11 @@ func (r *governedAuthorityRun) start(ctx context.Context) error {
 }
 
 func (r *governedAuthorityRun) maintain(ctx context.Context, fail context.CancelCauseFunc) {
-	ticker := time.NewTicker(10 * time.Second)
+	interval := r.owner.heartbeatInterval
+	if interval <= 0 {
+		interval = 10 * time.Second
+	}
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
 		r.mutating.Lock()

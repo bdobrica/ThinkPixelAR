@@ -82,7 +82,7 @@ func openRuntime(ctx context.Context, path string, cfg config.Config, store *pos
 	if d.Artifact != nil && d.Artifact.File == "" {
 		return nil, errRuntimeConfig
 	}
-	kc, err := config.LoadKubernetes(os.LookupEnv)
+	kc, err := cfg.KubernetesConfig()
 	if err != nil {
 		return nil, err
 	}
@@ -165,7 +165,7 @@ func openRuntime(ctx context.Context, path string, cfg config.Config, store *pos
 	var localAuthority *local.Authority
 	var governed *governedAuthority
 	if d.Governed != nil {
-		governed, err = openGovernedAuthority(*d.Governed, resolution, profile, tenant, cfg.Runtime.AGRequestTimeout.Duration())
+		governed, err = openGovernedAuthority(*d.Governed, resolution, profile, tenant, cfg.Runtime.AGRequestTimeout.Duration(), cfg.Runtime.AGHeartbeatInterval.Duration())
 		if err != nil {
 			return nil, err
 		}
@@ -174,7 +174,7 @@ func openRuntime(ctx context.Context, path string, cfg config.Config, store *pos
 	} else {
 		localAuthority, err = local.New(local.Config{
 			Mode: "local", Revision: resolution.PolicyDigest, DefaultProfile: profile.Name, Profiles: []string{profile.Name},
-			DefaultDuration: 10 * time.Minute, MaximumDuration: 10 * time.Minute,
+			DefaultDuration: cfg.Runtime.LocalGrantDuration.Duration(), MaximumDuration: cfg.Runtime.LocalMaxGrantDuration.Duration(),
 			CPU: profile.Resources.CPU.Limit, Memory: profile.Resources.Memory.Limit,
 			EphemeralStorage: profile.Resources.EphemeralStorage.Limit, MaxProcesses: profile.Resources.MaxProcesses,
 			WorkspaceBytes: profile.Storage.WorkspaceBytes, Networks: []string{profile.Network.Profile}, Architectures: profile.Platform.Architectures,
@@ -250,7 +250,7 @@ func (a runtimeAdmission) AdmitInTransaction(ctx context.Context, r persistence.
 }
 
 func (w *runtimeWorker) run(ctx context.Context) error {
-	tick := time.NewTicker(time.Second)
+	tick := time.NewTicker(w.settings.WorkPollInterval.Duration())
 	defer tick.Stop()
 	for {
 		select {

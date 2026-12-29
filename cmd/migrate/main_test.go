@@ -34,12 +34,26 @@ func TestRunRejectsUnknownMigrationAction(t *testing.T) {
 
 func TestRunRequiresDatabaseURL(t *testing.T) {
 	t.Setenv("THINKPIXELAR_DATABASE_URL", "")
+	t.Setenv("THINKPIXELAR_CONFIG_FILE", "")
+	t.Setenv("THINKPIXELAR_MIGRATE_TIMEOUT", "")
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
 	if code := run([]string{"up"}, &stdout, &stderr); code != 2 {
 		t.Fatalf("run(up) code = %d, want 2", code)
 	}
 	if !strings.Contains(stderr.String(), "database URL is required") {
+		t.Fatalf("stderr = %q", stderr.String())
+	}
+}
+
+func TestRunRejectsInvalidEnvTimeout(t *testing.T) {
+	t.Setenv("THINKPIXELAR_MIGRATE_TIMEOUT", "not-a-duration")
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	if code := run([]string{"up"}, &stdout, &stderr); code != 2 {
+		t.Fatalf("run(up) code = %d, want 2", code)
+	}
+	if !strings.Contains(stderr.String(), "invalid THINKPIXELAR_MIGRATE_TIMEOUT") {
 		t.Fatalf("stderr = %q", stderr.String())
 	}
 }

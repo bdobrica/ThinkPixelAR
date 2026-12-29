@@ -21,6 +21,8 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
+var version = "development"
+
 func main() {
 	logger := telemetry.NewJSONLogger(os.Stderr, telemetry.LogOptions{})
 	if err := run(logger); err != nil {
@@ -34,6 +36,11 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	level, err := cfg.Logging.SlogLevel()
+	if err != nil {
+		return err
+	}
+	logger = telemetry.NewJSONLogger(os.Stderr, telemetry.LogOptions{Level: level, Secrets: cfg.Secrets()})
 	authenticate, err := httpadapter.NewLocalAuthentication(cfg, clock.UTC{})
 	if err != nil {
 		return err
@@ -41,7 +48,7 @@ func run(logger *slog.Logger) error {
 	if cfg.Authentication.Mode == config.AuthenticationLocal {
 		logger.Warn("local API authentication enabled for development/test only", "authentication_mode", config.AuthenticationLocal)
 	}
-	tracing, err := telemetry.NewTracing(telemetry.TraceOptions{ServiceName: "thinkpixelar", Environment: string(cfg.Environment), SetGlobal: true})
+	tracing, err := telemetry.NewTracing(telemetry.TraceOptions{ServiceName: "thinkpixelar", ServiceVersion: version, Environment: string(cfg.Environment), SetGlobal: true})
 	if err != nil {
 		return err
 	}
@@ -67,6 +74,8 @@ func run(logger *slog.Logger) error {
 			return errors.New("could not configure local Session database")
 		}
 		defer db.Close()
+		db.SetMaxOpenConns(cfg.Database.MaxOpenConns)
+		db.SetMaxIdleConns(cfg.Database.MaxIdleConns)
 		options.Ready = func(ctx context.Context) error {
 			check, cancel := context.WithTimeout(ctx, cfg.Runtime.StorageTimeout.Duration())
 			defer cancel()
@@ -101,7 +110,7 @@ func run(logger *slog.Logger) error {
 	}
 	var agentd *agentdhost.Host
 	if agentdPath != "" {
-		kc, err := config.LoadKubernetes(os.LookupEnv)
+		kc, err := cfg.KubernetesConfig()
 		if err != nil {
 			return agentdhost.ErrHost
 		}
@@ -109,7 +118,7 @@ func run(logger *slog.Logger) error {
 		if worker != nil && worker.governed != nil {
 			governed = []postgres.LiveRun{worker.governed.live}
 		}
-		agentd, err = agentdhost.Open(ctx, agentdPath, cfg.Database.URL, kc, cfg.Runtime, logger, governed...)
+		agentd, err = agentdhost.Open(ctx, agentdPath, cfg.Database, kc, cfg.Runtime, logger, governed...)
 		if err != nil {
 			return err
 		}
@@ -123,7 +132,7 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	logger.Info("http server started", "address", listener.Addr().String())
+	logger.Info("http server started", "address", listener.Addr().String(), "version", version)
 	done := make(chan error, 4)
 	count := 1
 	go func() { done <- server.Serve(ctx, listener) }()

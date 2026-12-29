@@ -17,7 +17,6 @@ import (
 	"log/slog"
 	"net"
 	"os"
-	"time"
 
 	agentdv1 "github.com/bdobrica/ThinkPixelAR/api/agentd/v1"
 	kube "github.com/bdobrica/ThinkPixelAR/internal/adapters/kubernetes"
@@ -131,7 +130,7 @@ func Load(path string) (Config, error) {
 
 // Open validates all dependencies before opening a listener. It never migrates,
 // admits an Execution, registers a materialization or issues bootstrap on restart.
-func Open(ctx context.Context, path string, database config.Secret, kc config.Kubernetes, settings config.RuntimeSettings, logger *slog.Logger, governed ...postgres.LiveRun) (_ *Host, err error) {
+func Open(ctx context.Context, path string, database config.DatabaseConfig, kc config.Kubernetes, settings config.RuntimeSettings, logger *slog.Logger, governed ...postgres.LiveRun) (_ *Host, err error) {
 	if logger == nil {
 		return nil, ErrHost
 	}
@@ -147,12 +146,19 @@ func Open(ctx context.Context, path string, database config.Secret, kc config.Ku
 			err = fmt.Errorf("%w during %s", ErrHost, stage)
 		}
 	}()
-	h.db, err = sql.Open("pgx", database.Reveal())
+	h.db, err = sql.Open("pgx", database.URL.Reveal())
 	if err != nil {
 		return nil, err
 	}
-	h.db.SetMaxOpenConns(8)
-	h.db.SetMaxIdleConns(4)
+	maxOpen, maxIdle := database.MaxOpenConns, database.MaxIdleConns
+	if maxOpen <= 0 {
+		maxOpen = 8
+	}
+	if maxIdle < 0 || maxIdle > maxOpen {
+		maxIdle = min(4, maxOpen)
+	}
+	h.db.SetMaxOpenConns(maxOpen)
+	h.db.SetMaxIdleConns(maxIdle)
 	check, cancel := context.WithTimeout(ctx, settings.StorageTimeout.Duration())
 	err = h.db.PingContext(check)
 	cancel()
@@ -334,7 +340,7 @@ func Open(ctx context.Context, path string, database config.Secret, kc config.Ku
 	if err != nil {
 		return nil, err
 	}
-	h.worker, err = agentdbootstrap.NewWorker(delivery, c.Tenants, 5*time.Second, 5*time.Second, 32, logger)
+	h.worker, err = agentdbootstrap.NewWorker(delivery, c.Tenants, settings.CleanupInterval.Duration(), settings.CleanupBudget.Duration(), settings.CleanupBatchSize, logger)
 	if err != nil {
 		return nil, err
 	}
@@ -392,7 +398,7 @@ func Open(ctx context.Context, path string, database config.Secret, kc config.Ku
 		}
 		return err
 	}
-	h.server, err = grpctransport.NewServer(grpctransport.ServerConfig{Certificate: serverCert, ServerName: c.ServerName, TrustDomain: c.TrustDomain, ClientRoots: roots, Authorizer: authorizer, Handle: handle, MaxConnections: 8})
+	h.server, err = grpctransport.NewServer(grpctransport.ServerConfig{Certificate: serverCert, ServerName: c.ServerName, TrustDomain: c.TrustDomain, ClientRoots: roots, Authorizer: authorizer, Handle: handle, MaxConnections: settings.AgentdMaxConnections})
 	if err != nil {
 		return nil, err
 	}
