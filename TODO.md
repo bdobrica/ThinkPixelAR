@@ -1,10 +1,10 @@
 # ThinkPixelAR TODO
 
-**The compiled API completed two live Kata turns on one Session across signed
-checkpoint restore and sandbox replacement under local authority.** The
+**The compiled API completed two AG-governed Kata turns in one Session, with a
+TG-authorized GitHub comment before signed checkpoint restore on fresh compute.** The
 [Milestone 1 runbook](docs/operations/local-milestone-one.md) covers the
-checkpoint and resume path. DEMO-005 and DEMO-007–008 still track the
-approved-file review and the full governed continuation.
+checkpoint and resume path. DEMO-005 and DEMO-008 still track the approved-file
+review and the repeatable two-prompt recording.
 
 [Demo scenario](PLAN.md#14-delivery-phases-and-exit-gates) · [MVP criteria](PLAN.md#13-mvp-definition) · [Release gates](PLAN.md#18-rc-and-release-promotion-quality-gates)
 
@@ -51,10 +51,10 @@ Keep the deterministic test as a regression check.
   - [x] On 2026-12-28, the compiled API materialized an approved [artifact](docs/contracts/workspace-sources.md) at `/workspace/context.txt` in Kata, published the Session as READY, and rejected a mismatched digest with HTTP 422.
   - [ ] Run the first Codex review of the approved file in that Session using the demo command.
 - [x] DEMO-006 **Suspend and delete.** On 2026-12-29, AR stopped the first Kata turn, retired its model key, published the signed checkpoint with the vetted file and required Codex state, and suspended the Session. Kubernetes confirmed the original Sandbox and Pod were absent.
-- [ ] DEMO-007 **Continue on fresh compute.** Use the [resume command](cmd/thinkpixel-session-resume/README.md) with CHK-002 and SES-005–006. Verify the file digest, exact thread and prior assistant turn with no model call or Execution grant during restore. Admit a new Execution and Attempt with fresh authority. Reject the old grant and any stale writer. Fail if Codex starts a new thread.
+- [x] DEMO-007 **Continue on fresh compute.** Use the [resume command](cmd/thinkpixel-session-resume/README.md) with CHK-002 and SES-005–006. Verify the file digest, exact thread and prior assistant turn with no model call or Execution grant during restore. Admit a new Execution and Attempt with fresh authority. Reject the old grant and any stale writer. Fail if Codex starts a new thread.
   - [x] On 2026-12-29, the offline probe verified the checkpoint file and rollout under deny-all networking. AR admitted a second AG Run in the restored Session on a different Kata Pod. It used the exact prior Codex thread, mounted a file matching the checkpoint digest, and reached LLMGW under a fresh scoped key.
   - [x] On 2026-12-29, after fixing assistant text validation, AR recorded both turns as successful under local authority with real LLMGW. The replacement Pod ran the same Codex thread, read the restored file, and returned its text and a marker from the first turn in a multiline answer.
-  - [ ] Verify a successful resumed terminal event in the same governed Session as the GitHub action.
+  - [x] On 2026-12-29, one governed Session completed the TG-approved GitHub comment and signed checkpoint, confirmed deletion of its Kata Sandbox and Pod, and completed a new read-only AG Run on replacement compute. The mounted file matched the signed digest. Codex kept the same thread and recalled the first turn's marker and comment result. Both scoped model keys were retired and both sandboxes were released. The additional TG read during continuation returned a transport error.
 - [ ] DEMO-008 **Record the live review.**
   - [x] On 2026-12-28, separate local Codex processes used distinct scoped keys to complete two live `gpt-6-luna` turns on the same thread. A separate gateway check confirmed that a revoked key received HTTP 401.
   - [ ] Run the [two prompts](PLAN.md#review-after-sandbox-deletion) in Kata through LLMGW with scoped credentials, verified egress and confirmed Sandbox replacement (LLM-001–004, NET-001–003). Record both answers, request IDs, usage and identity checks. Keep secrets and raw payloads out of logs. Repeat with a changed diff and verify the recommendation changes.
