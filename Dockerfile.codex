@@ -64,9 +64,12 @@ COPY --from=tg-bridge --chmod=0755 /thinkpixeltg-mcp /usr/local/bin/thinkpixeltg
 COPY --from=codex-unpack --chmod=0755 /out/codex/codex /usr/local/bin/codex
 COPY --from=codex-unpack --chmod=0755 /out/codex/codex-code-mode-host /usr/local/bin/codex-code-mode-host
 COPY --from=codex-unpack /out/licenses /usr/share/licenses
+ARG REVISION=unknown
 LABEL org.opencontainers.image.source="https://github.com/bdobrica/ThinkPixelAR" \
+      org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.title="ThinkPixel Codex runtime" \
-      org.opencontainers.image.version="codex-0.180.0"
+      org.opencontainers.image.version="codex-0.180.0" \
+      org.opencontainers.image.revision="${REVISION}"
 ENV HOME=/tmp/home SHELL=/bin/bash
 WORKDIR /workspace
 USER 65532:65532

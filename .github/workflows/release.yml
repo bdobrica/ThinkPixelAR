@@ -11,10 +11,15 @@ on:
         required: true
         type: string
       push:
-        description: 'Push multi-arch image to quay.io/bdobrica/thinkpixelar'
+        description: 'Push multi-arch images to Quay.io'
         required: false
         default: true
         type: boolean
+      tg_image:
+        description: 'Optional digest-pinned ThinkPixelTG image override for thinkpixelar-codex'
+        required: false
+        default: ''
+        type: string
 
 # No job writes repository state or receives elevated GitHub token permissions.
 permissions:
@@ -30,6 +35,9 @@ defaults:
 
 env:
   IMAGE_REPOSITORY: quay.io/bdobrica/thinkpixelar
+  MIGRATE_IMAGE_REPOSITORY: quay.io/bdobrica/thinkpixelar-migrate
+  CODEX_IMAGE_REPOSITORY: quay.io/bdobrica/thinkpixelar-codex
+  DEFAULT_TG_IMAGE: quay.io/bdobrica/thinkpixeltg@sha256:dd1cd3d8055d2f63098b78df9ac601ca53c8a4df4ac8a74d5d0b82ea9db1e091
   IMAGE_PLATFORMS: linux/amd64,linux/arm64
 
 jobs:
@@ -102,6 +110,66 @@ jobs:
           fi
           make image-smoke VERSION="$release_tag" REVISION="$GITHUB_SHA"
 
+  migrate-image:
+    name: Migrate image smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out source
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Build and smoke-test migrate image
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            release_tag="$INPUT_TAG"
+          else
+            release_tag="$REF_NAME"
+          fi
+          if ! [[ "$release_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid release tag: ${release_tag} (expected semver vX.Y.Z or vX.Y.Z-rc.N)" >&2
+            exit 1
+          fi
+          make migrate-image-smoke VERSION="$release_tag" REVISION="$GITHUB_SHA"
+
+  codex-image:
+    name: Codex image smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Check out source
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Set up pinned Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: .go-version
+          cache: false
+
+      - name: Create isolated temporary directories
+        run: |
+          base="${RUNNER_TEMP}/thinkpixelar-codex-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          mkdir -p "${base}/go-build" "${base}/go-mod" "${base}/tmp"
+          {
+            echo "GOCACHE=${base}/go-build"
+            echo "GOMODCACHE=${base}/go-mod"
+            echo "TMPDIR=${base}/tmp"
+          } >> "$GITHUB_ENV"
+
+      - name: Build and smoke-test Codex runtime image
+        env:
+          INPUT_TG_IMAGE: ${{ inputs.tg_image }}
+        run: |
+          tg_image="${INPUT_TG_IMAGE:-$DEFAULT_TG_IMAGE}"
+          make codex-image-smoke TG_IMAGE="$tg_image" REVISION="$GITHUB_SHA"
+
   postgres-migrations:
     name: PostgreSQL migration from empty
     runs-on: ubuntu-24.04
@@ -148,10 +216,10 @@ jobs:
         run: docker compose down --volumes
 
   publish:
-    name: Publish multi-arch control-plane image to Quay.io
-    needs: [verify, service-image, postgres-migrations]
+    name: Publish multi-arch RC images to Quay.io
+    needs: [verify, service-image, migrate-image, codex-image, postgres-migrations]
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - name: Check out source
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -165,6 +233,7 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           INPUT_TAG: ${{ inputs.tag }}
           INPUT_PUSH: ${{ inputs.push }}
+          INPUT_TG_IMAGE: ${{ inputs.tg_image }}
         run: |
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             release_tag="$INPUT_TAG"
@@ -175,6 +244,11 @@ jobs:
           fi
           if ! [[ "$release_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
             echo "Invalid release tag: ${release_tag} (expected semver vX.Y.Z or vX.Y.Z-rc.N)" >&2
+            exit 1
+          fi
+          tg_image="${INPUT_TG_IMAGE:-$DEFAULT_TG_IMAGE}"
+          if ! [[ "$tg_image" =~ ^.+@sha256:[a-f0-9]{64}$ ]]; then
+            echo "Invalid TG_IMAGE: ${tg_image} (must be digest-pinned)" >&2
             exit 1
           fi
           short_sha="${GITHUB_SHA:0:12}"
@@ -189,6 +263,7 @@ jobs:
             echo "created=${created}"
             echo "is_prerelease=${is_prerelease}"
             echo "should_push=${should_push}"
+            echo "tg_image=${tg_image}"
           } >> "$GITHUB_OUTPUT"
 
       - name: Log in to Quay.io
@@ -203,55 +278,79 @@ jobs:
           fi
           printf '%s' "$QUAY_PASSWORD" | docker login quay.io --username "$QUAY_USERNAME" --password-stdin
 
+      - name: Install QEMU static emulation for arm64 image builds
+        run: sudo apt-get update && sudo apt-get install --yes qemu-user-static
+
       - name: Set up multi-arch Buildx builder
         run: |
           docker buildx create --name thinkpixelar-release --driver docker-container --use
-          docker buildx inspect --bootstrap
+          docker buildx inspect --bootstrap | tee "${RUNNER_TEMP}/builder-info.txt"
+          grep -q 'linux/arm64' "${RUNNER_TEMP}/builder-info.txt"
 
-      - name: Build and publish multi-arch image
+      - name: Build and publish multi-arch images
         env:
           RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
           SHORT_SHA: ${{ steps.meta.outputs.short_sha }}
           CREATED: ${{ steps.meta.outputs.created }}
           IS_PRERELEASE: ${{ steps.meta.outputs.is_prerelease }}
           SHOULD_PUSH: ${{ steps.meta.outputs.should_push }}
+          TG_IMAGE: ${{ steps.meta.outputs.tg_image }}
         run: |
-          metadata_file="${RUNNER_TEMP}/thinkpixelar-build-metadata.json"
-          args=(
-            --pull
-            --platform "${IMAGE_PLATFORMS}"
-            --provenance=false
-            --build-arg "VERSION=${RELEASE_TAG}"
-            --build-arg "REVISION=${GITHUB_SHA}"
-            --label "org.opencontainers.image.created=${CREATED}"
-            --label "org.opencontainers.image.version=${RELEASE_TAG}"
-            --label "org.opencontainers.image.revision=${GITHUB_SHA}"
-            --label "org.opencontainers.image.source=https://github.com/bdobrica/ThinkPixelAR"
-            --label "org.opencontainers.image.licenses=Apache-2.0"
-            --tag "${IMAGE_REPOSITORY}:${RELEASE_TAG}"
-            --tag "${IMAGE_REPOSITORY}:sha-${SHORT_SHA}"
-            --metadata-file "${metadata_file}"
-          )
-          if [ "$IS_PRERELEASE" = "false" ]; then
-            args+=(--tag "${IMAGE_REPOSITORY}:latest")
-          fi
-          if [ "$SHOULD_PUSH" = "true" ]; then
-            args+=(--push)
-          else
-            args+=(--output "type=oci,dest=${RUNNER_TEMP}/thinkpixelar.oci.tar")
-          fi
-          docker buildx build "${args[@]}" .
+          build_image() {
+            local name="$1"
+            local repo="$2"
+            local dockerfile="$3"
+            shift 3
+            local metadata_file="${RUNNER_TEMP}/${name}-build-metadata.json"
+            local args=(
+              --pull
+              --file "${dockerfile}"
+              --platform "${IMAGE_PLATFORMS}"
+              --provenance=false
+              --build-arg "VERSION=${RELEASE_TAG}"
+              --build-arg "REVISION=${GITHUB_SHA}"
+              --label "org.opencontainers.image.created=${CREATED}"
+              --label "org.opencontainers.image.version=${RELEASE_TAG}"
+              --label "org.opencontainers.image.revision=${GITHUB_SHA}"
+              --label "org.opencontainers.image.source=https://github.com/bdobrica/ThinkPixelAR"
+              --label "org.opencontainers.image.licenses=Apache-2.0"
+              --tag "${repo}:${RELEASE_TAG}"
+              --tag "${repo}:sha-${SHORT_SHA}"
+              --metadata-file "${metadata_file}"
+            )
+            while [ "$#" -gt 0 ]; do
+              args+=("$1")
+              shift
+            done
+            if [ "$IS_PRERELEASE" = "false" ]; then
+              args+=(--tag "${repo}:latest")
+            fi
+            if [ "$SHOULD_PUSH" = "true" ]; then
+              args+=(--push)
+            else
+              args+=(--output "type=oci,dest=${RUNNER_TEMP}/${name}.oci.tar")
+            fi
+            docker buildx build "${args[@]}" . >&2
+            jq -r '."containerimage.digest"' "${metadata_file}"
+          }
 
-          digest="$(jq -r '."containerimage.digest"' "${metadata_file}")"
+          service_digest="$(build_image thinkpixelar "${IMAGE_REPOSITORY}" Dockerfile)"
+          migrate_digest="$(build_image thinkpixelar-migrate "${MIGRATE_IMAGE_REPOSITORY}" Dockerfile.migrate)"
+          codex_digest="$(build_image thinkpixelar-codex "${CODEX_IMAGE_REPOSITORY}" Dockerfile.codex --build-arg "TG_IMAGE=${TG_IMAGE}")"
+
           {
-            echo "### ThinkPixelAR control-plane image"
+            echo "### ThinkPixelAR published images (${RELEASE_TAG})"
             echo ""
-            echo "- **Repository**: \`${IMAGE_REPOSITORY}\`"
-            echo "- **Version**: \`${RELEASE_TAG}\`"
             echo "- **Revision**: \`${GITHUB_SHA}\`"
             echo "- **Platforms**: \`${IMAGE_PLATFORMS}\`"
             echo "- **Pushed**: \`${SHOULD_PUSH}\`"
-            echo "- **Immutable digest**: \`${IMAGE_REPOSITORY}@${digest}\`"
+            echo "- **Pinned ThinkPixelTG bridge**: \`${TG_IMAGE}\`"
+            echo ""
+            echo "| Component | Immutable OCI index |"
+            echo "| --- | --- |"
+            echo "| Control plane | \`${IMAGE_REPOSITORY}@${service_digest}\` |"
+            echo "| Migrate | \`${MIGRATE_IMAGE_REPOSITORY}@${migrate_digest}\` |"
+            echo "| Codex runtime | \`${CODEX_IMAGE_REPOSITORY}@${codex_digest}\` |"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Clean up builder and registry credentials

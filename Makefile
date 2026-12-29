@@ -12,12 +12,14 @@ BUILD_DIR ?= .cache/bin
 VERSION ?= development
 REVISION ?= unknown
 IMAGE ?= thinkpixelar:development
+MIGRATE_IMAGE ?= thinkpixelar-migrate:development
 RELEASE_IMAGE ?= quay.io/bdobrica/thinkpixelar:$(VERSION)
 PLATFORMS ?= linux/amd64,linux/arm64
 AGENTD_IMAGE ?= thinkpixel-agentd:development
 CODEX_IMAGE ?= thinkpixel-codex:development
+TG_IMAGE ?= quay.io/bdobrica/thinkpixeltg@sha256:dd1cd3d8055d2f63098b78df9ac601ca53c8a4df4ac8a74d5d0b82ea9db1e091
 
-.PHONY: help deps db-up db-down migrate test-db-migrations test-db-transactions test-db-tenant-isolation test-db-concurrency test-db-restart-replay generate fmt fmt-check vet lint static test test-unit test-race vulnerability license hygiene hygiene-test versions-check build image image-smoke image-release agentd-image agentd-image-smoke openapi-check verify baseline-verify
+.PHONY: help deps db-up db-down migrate test-db-migrations test-db-transactions test-db-tenant-isolation test-db-concurrency test-db-restart-replay generate fmt fmt-check vet lint static test test-unit test-race vulnerability license hygiene hygiene-test versions-check build image image-smoke image-release migrate-image migrate-image-smoke agentd-image agentd-image-smoke openapi-check verify baseline-verify
 
 help: ## Show the supported developer commands.
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "%-16s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -120,6 +122,12 @@ image-release: ## Build multi-arch thinkpixelar OCI image (set PUSH=1 to push RE
 			--output type=oci,dest=$(BUILD_DIR)/thinkpixelar.oci.tar . ; \
 	fi
 
+migrate-image: ## Build the pinned, non-root thinkpixelar-migrate image.
+	$(DOCKER) build --pull --build-arg VERSION=$(VERSION) --build-arg REVISION=$(REVISION) --file Dockerfile.migrate --tag $(MIGRATE_IMAGE) .
+
+migrate-image-smoke: migrate-image ## Run the migration image as non-root with a read-only filesystem.
+	DOCKER="$(DOCKER)" MIGRATE_IMAGE="$(MIGRATE_IMAGE)" sh ./scripts/smoke-thinkpixelar-migrate-image.sh
+
 agentd-image: ## Build the distinct pinned, non-root sandbox supervisor image.
 	$(DOCKER) build --pull --file Dockerfile.agentd --tag $(AGENTD_IMAGE) .
 
@@ -130,7 +138,7 @@ agentd-image-smoke: agentd-image ## Run the supervisor image as non-root with a 
 export TG_IMAGE
 codex-image: ## Build the Codex runtime with a pinned TG_IMAGE.
 	@printf '%s\n' "$$TG_IMAGE" | grep -Eq '^.+@sha256:[a-f0-9]{64}$$' || { echo "TG_IMAGE must be a digest-pinned ThinkPixelTG image" >&2; exit 1; }
-	$(DOCKER) build --pull --build-arg TG_IMAGE --file Dockerfile.codex --tag $(CODEX_IMAGE) .
+	$(DOCKER) build --pull --build-arg TG_IMAGE --build-arg REVISION=$(REVISION) --file Dockerfile.codex --tag $(CODEX_IMAGE) .
 
 codex-image-smoke: codex-image ## Check the amd64 Codex protocol, tools and supervisor in the image.
 	DOCKER="$(DOCKER)" CODEX_IMAGE="$(CODEX_IMAGE)" sh ./scripts/smoke-codex-image.sh
