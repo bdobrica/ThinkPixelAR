@@ -51,9 +51,11 @@ parent directories mode 0700. Retain them independently of candidate compute.
 namespace, target substrate and immutable image. The namespace must enforce
 restricted Pod Security and contain exactly one deny-all NetworkPolicy. Resource
 requests/limits and workspace capacity are derived from the bound
-`RuntimeProfile` snapshot; replacement compute uses a fresh bounded scratch slot
-prepared with the [scratch procedure](../../docs/operations/bounded-scratch.md).
-Retained slots are never silently reused or reformatted.
+`RuntimeProfile` snapshot. Replacement compute uses a fresh bounded scratch slot.
+Each scratch mount must be a canonical direct child of the operator-managed
+`ScratchRoot`. Operators choose the mount names. The
+[homelab scratch procedure](../../docs/operations/bounded-scratch.md) is one way
+to provision these mounts. Retained slots are never silently reused or reformatted.
 
 `ProofScript` selects a protected copy of
 [`kata-host-proof.py`](../../test/security/kata-host-proof.py), and
@@ -92,6 +94,5 @@ For the local gateway demo, `Handoff: true` accepts the approved
 `thinkpixel-only` profile and uses the restored PVC sizes from that lane.
 The probe itself still runs under deny-all networking. The command verifies
 probe Sandbox and Pod deletion and preserves the restored claims before a
-new Execution can use them. `ScratchRoot` selects the worker's independently
-verified directory of bounded local scratch volumes.
+new Execution can use them.
 [Milestone 1 runbook](../../docs/operations/local-milestone-one.md)

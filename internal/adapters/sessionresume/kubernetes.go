@@ -350,7 +350,7 @@ func (b *Bundle) scratch(ctx context.Context, i sessions.ResumeIntent, podUID st
 	size, _ := ps["capacity"].(map[string]any)
 	local, _ := ps["local"].(map[string]any)
 	path, _ := local["path"].(string)
-	if uid(pv) == "" || ref["uid"] != uid(claim) || size["storage"] != wantSize || ps["storageClassName"] != b.config.ScratchStorageClass || filepath.Dir(path) != b.config.ScratchRoot || !strings.HasPrefix(filepath.Base(path), "ar-scratch-") || filepath.Clean(path) != path {
+	if uid(pv) == "" || ref["uid"] != uid(claim) || size["storage"] != wantSize || ps["storageClassName"] != b.config.ScratchStorageClass || filepath.Dir(path) != b.config.ScratchRoot || filepath.Clean(path) != path {
 		return "", "", workspace.ErrIntegrity
 	}
 	// Inspect the actual host filesystem, independently of the guest and its
