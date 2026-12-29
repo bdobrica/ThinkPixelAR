@@ -110,8 +110,10 @@ agentd-image-smoke: agentd-image ## Run the supervisor image as non-root with a 
 	DOCKER="$(DOCKER)" AGENTD_IMAGE="$(AGENTD_IMAGE)" sh ./scripts/smoke-thinkpixel-agentd-image.sh
 
 .PHONY: codex-image codex-image-smoke
-codex-image: ## Build the pinned Codex demo runtime with agentd.
-	$(DOCKER) build --pull --file Dockerfile.codex --tag $(CODEX_IMAGE) .
+export TG_IMAGE
+codex-image: ## Build the Codex runtime with a pinned TG_IMAGE.
+	@printf '%s\n' "$$TG_IMAGE" | grep -Eq '^.+@sha256:[a-f0-9]{64}$$' || { echo "TG_IMAGE must be a digest-pinned ThinkPixelTG image" >&2; exit 1; }
+	$(DOCKER) build --pull --build-arg TG_IMAGE --file Dockerfile.codex --tag $(CODEX_IMAGE) .
 
 codex-image-smoke: codex-image ## Check the amd64 Codex protocol, tools and supervisor in the image.
 	DOCKER="$(DOCKER)" CODEX_IMAGE="$(CODEX_IMAGE)" sh ./scripts/smoke-codex-image.sh

@@ -1,12 +1,14 @@
 # Codex agent image
 
 The root [Dockerfile.codex](../../Dockerfile.codex) packages Codex CLI/App Server
-`0.180.0` with the repository's `thinkpixel-agentd`, Git, Bash, ripgrep and CA
-certificates. It is a separate artifact from the minimal supervisor image.
+`0.180.0` with the repository's `thinkpixel-agentd`, the ThinkPixelTG MCP
+bridge, Git, Bash, ripgrep and CA certificates. Use the same image build for
+deployments and live qualification. The minimal supervisor image is a separate
+artifact.
 The Go compiler and downloaded archives are confined to build stages.
 
 ```sh
-make codex-image-smoke
+make codex-image-smoke TG_IMAGE="$approved_tg_image"
 ```
 
 Run this smoke target on an amd64 Docker engine. For the native ARM64 Kata
@@ -19,10 +21,12 @@ Linux amd64. It checks the exact binary, stable schema fingerprint,
 initialization and EOF shutdown inside the hardened image, then verifies coding
 tools and reuses the supervisor bootstrap/privilege/SIGTERM smoke test.
 
-For the homelab and PC platforms, export a local OCI archive:
+Set `approved_tg_image` to the immutable multiarch ThinkPixelTG image for the
+release or candidate. To export both architectures as one local OCI artifact:
 
 ```sh
 docker buildx build --platform linux/amd64,linux/arm64 \
+  --build-arg "TG_IMAGE=$approved_tg_image" \
   --file Dockerfile.codex --output type=oci,dest=/tmp/thinkpixel-codex.oci.tar \
   --metadata-file /tmp/thinkpixel-codex-build.json .
 ```
@@ -40,8 +44,9 @@ or index digest, never the development tag or Docker image configuration ID.
 ### Reuse local inputs when downloads are unreliable
 
 Docker's [named contexts](https://docs.docker.com/reference/cli/docker/buildx/build/#build-context)
-can replace the download and agentd compilation stages. This is an optional local
-demo path, not release provenance. Prepare a directory containing only these inputs:
+can supply the checksum-pinned download inputs for development. For release
+qualification, compile the runtime with the standard Dockerfile build stages.
+The following input layout documents the existing offline development build:
 
 ```text
 agentd/out/amd64/thinkpixel-agentd
@@ -68,6 +73,7 @@ for codex_arch in amd64 arm64; do
   done
 done
 docker buildx build --platform linux/amd64,linux/arm64 --file Dockerfile.codex \
+  --build-arg "TG_IMAGE=$approved_tg_image" \
   --build-context "build=$codex_inputs/agentd" \
   --build-context "codex-amd64=$codex_inputs/codex-amd64" \
   --build-context "codex-arm64=$codex_inputs/codex-arm64" \

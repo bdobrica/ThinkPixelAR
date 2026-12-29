@@ -1,6 +1,8 @@
-# Build both demo platforms with: docker buildx build --platform linux/amd64,linux/arm64
-# --file Dockerfile.codex --output type=oci,dest=/tmp/thinkpixel-codex.oci.tar .
+# Set TG_IMAGE to the digest-pinned multiarch ThinkPixelTG release or candidate.
 ARG TARGETARCH
+ARG TG_IMAGE=scratch
+FROM ${TG_IMAGE} AS tg-bridge
+
 FROM scratch AS codex-amd64
 ADD --checksum=sha256:5e71d014a798f154f0bf569f7b3b580b6506ddc3981fadbe8c7947c9bb8ea008 https://github.com/openai/codex/releases/download/rust-v0.180.0/codex-x86_64-unknown-linux-musl.tar.gz /codex.tar.gz
 ADD --checksum=sha256:2de8c46ca180946201e04e0ccbdadc595c859b95a4530310ae07b9e6a9636c98 https://github.com/openai/codex/releases/download/rust-v0.180.0/codex-code-mode-host-x86_64-unknown-linux-musl.tar.gz /codex-code-mode-host.tar.gz
@@ -19,7 +21,9 @@ COPY api ./api
 COPY cmd ./cmd
 COPY internal ./internal
 ARG TARGETARCH
+ARG TG_IMAGE
 RUN case "${TARGETARCH}" in amd64|arm64) ;; *) echo 'unsupported Codex architecture' >&2; exit 1 ;; esac \
+    && printf '%s\n' "$TG_IMAGE" | grep -Eq '^.+@sha256:[a-f0-9]{64}$' \
     && mkdir -p "/out/${TARGETARCH}" \
     && CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH}" \
     go build -trimpath -buildvcs=false -ldflags="-s -w" -o /out/${TARGETARCH}/thinkpixel-agentd ./cmd/thinkpixel-agentd \
@@ -56,11 +60,12 @@ RUN apk add --no-cache bash=5.3.3-r1 git=2.52.0-r0 ca-certificates=20260909-r0 r
 ARG TARGETARCH
 COPY --from=build --chmod=0755 /out/${TARGETARCH}/thinkpixel-agentd /usr/local/bin/thinkpixel-agentd
 COPY --from=build --chmod=0755 /out/${TARGETARCH}/thinkpixel-resume-probe /usr/local/bin/thinkpixel-resume-probe
+COPY --from=tg-bridge --chmod=0755 /thinkpixeltg-mcp /usr/local/bin/thinkpixeltg-mcp
 COPY --from=codex-unpack --chmod=0755 /out/codex/codex /usr/local/bin/codex
 COPY --from=codex-unpack --chmod=0755 /out/codex/codex-code-mode-host /usr/local/bin/codex-code-mode-host
 COPY --from=codex-unpack /out/licenses /usr/share/licenses
 LABEL org.opencontainers.image.source="https://github.com/bdobrica/ThinkPixelAR" \
-      org.opencontainers.image.title="ThinkPixel Codex demo runtime" \
+      org.opencontainers.image.title="ThinkPixel Codex runtime" \
       org.opencontainers.image.version="codex-0.180.0"
 ENV HOME=/tmp/home SHELL=/bin/bash
 WORKDIR /workspace
