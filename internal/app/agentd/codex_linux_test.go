@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -22,11 +23,16 @@ import (
 )
 
 func TestCodexChild(t *testing.T) {
-	if len(os.Args) < 3 || os.Args[len(os.Args)-2] != "codex-fixture" {
+	marker := slices.Index(os.Args, "codex-fixture")
+	if marker < 0 || marker+1 >= len(os.Args) {
 		return
 	}
-	mode := os.Args[len(os.Args)-1]
-	if len(os.Environ()) != 4 || os.Getenv("INHERIT_CANARY") != "" || !strings.HasPrefix(os.Getenv("HOME"), "/tmp/thinkpixel-codex-") || os.Getenv("CODEX_HOME") != os.Getenv("HOME")+"/codex" {
+	mode := os.Args[marker+1]
+	envCount := 4
+	if mode == "large-diagnostic" {
+		envCount++
+	}
+	if len(os.Environ()) != envCount || os.Getenv("INHERIT_CANARY") != "" || !strings.HasPrefix(os.Getenv("HOME"), "/tmp/thinkpixel-codex-") || os.Getenv("CODEX_HOME") != os.Getenv("HOME")+"/codex" {
 		syscall.Exit(71)
 	}
 	s := bufio.NewScanner(os.Stdin)
@@ -44,6 +50,9 @@ func TestCodexChild(t *testing.T) {
 	}
 	if mode == "exit" {
 		syscall.Exit(7)
+	}
+	if mode == "large-diagnostic" {
+		_, _ = io.WriteString(os.Stderr, strings.Repeat("x", 32<<10))
 	}
 	version := codex.Version
 	if mode == "wrong-version" {
@@ -158,6 +167,19 @@ func TestCodexSupervisedStartup(t *testing.T) {
 	newID, err := p.Restart(ctx, id)
 	if err != nil || newID == id || !p.Status().ProtocolReady || p.current.codexHome == home {
 		t.Fatal("restart did not initialize a fresh process", err)
+	}
+}
+
+func TestCodexSuppressedDiagnosticsDoNotStopChild(t *testing.T) {
+	p := codexFixture(t, "large-diagnostic")
+	p.sanitizer = nil
+	p.modelEndpoint = "https://gateway.test/v1"
+	id, err := p.startWithModel(t.Context(), []byte("sk-"+strings.Repeat("a", 32)))
+	if err != nil || !p.Status().ProtocolReady {
+		t.Fatal("suppressed diagnostics interrupted startup", err)
+	}
+	if err := p.Stop(t.Context(), id); err != nil {
+		t.Fatal("suppressed diagnostics interrupted shutdown", err)
 	}
 }
 

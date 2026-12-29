@@ -273,7 +273,11 @@ func (p *Processes) launch(ctx context.Context, key, mcp string) (primitives.ID,
 		c.stdout = &captureWriter{capture: c.capture, source: OutputStdout}
 		c.stderr = &captureWriter{capture: c.capture, source: OutputStderr}
 		cmd.Stdout = c.stdout
-		cmd.Stderr = c.stderr
+		if !p.codex || key == "" || p.sanitizer != nil {
+			// Live Codex uses private protocol pipes for events. When it has
+			// no diagnostic sanitizer, stderr goes directly to the null device.
+			cmd.Stderr = c.stderr
+		}
 		cmd.WaitDelay = time.Duration(p.config.KillWaitMS) * time.Millisecond
 	}
 	closeChildPipes := func() {}
@@ -376,12 +380,6 @@ func (c *child) reap() {
 	waitErr := c.cmd.Wait() // Exit code is not Execution success.
 	c.reaped = true
 	c.mu.Unlock()
-	if c.err == nil && c.exportRequested.Load() {
-		c.export, c.err = c.exportDemoState()
-	}
-	if c.closeCodex() != nil {
-		c.err = ErrProcess
-	}
 	if c.capture != nil {
 		var exit *exec.ExitError
 		if waitErr != nil && !errors.As(waitErr, &exit) {
@@ -395,6 +393,12 @@ func (c *child) reap() {
 		if c.capture.finish() != nil {
 			c.err = ErrProcess
 		}
+	}
+	if c.err == nil && c.exportRequested.Load() {
+		c.export, c.err = c.exportDemoState()
+	}
+	if c.closeCodex() != nil {
+		c.err = ErrProcess
 	}
 	s := ProcessStatus{ProcessID: c.id, State: agentdv1.Heartbeat_EXITED}
 	if state := c.cmd.ProcessState; state != nil {
