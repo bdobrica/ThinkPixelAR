@@ -308,7 +308,7 @@ func (s *eventStream) item(ctx context.Context, p map[string]json.RawMessage, co
 		}
 		capability = harness.StructuredProcessEvents
 	case "mcpToolCall":
-		if !keys(v, "id type server tool arguments status result error durationMs appContext mcpAppResourceUri pluginId readOnlyHint") {
+		if !keys(v, "id type server tool arguments status result error durationMs appContext mcpAppResourceUri mcpAppUi environmentId pluginId readOnlyHint") {
 			return none, harness.ErrProtocol
 		}
 		capability = harness.StructuredToolEvents

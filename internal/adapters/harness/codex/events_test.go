@@ -104,8 +104,8 @@ func TestEventMapping(t *testing.T) {
 		notification("item/commandExecution/terminalInteraction", map[string]any{"threadId": testThreadID, "turnId": testTurnID, "itemId": "cmd", "processId": "1", "stdin": "secret-canary"}) +
 		notification("thread/name/updated", map[string]any{"threadId": testThreadID, "threadName": "secret-canary"}) +
 		processEnd + processEnd +
-		itemNotification("mcpToolCall", "tool", false, map[string]any{"status": "inProgress", "arguments": map[string]string{"token": "secret-canary"}}) +
-		itemNotification("mcpToolCall", "tool", true, map[string]any{"status": "failed", "error": map[string]string{"message": "secret-canary"}}) +
+		itemNotification("mcpToolCall", "tool", false, map[string]any{"status": "inProgress", "arguments": map[string]string{"token": "secret-canary"}, "environmentId": "fixture", "mcpAppUi": nil}) +
+		itemNotification("mcpToolCall", "tool", true, map[string]any{"status": "failed", "error": map[string]string{"message": "secret-canary"}, "environmentId": "fixture", "mcpAppUi": nil}) +
 		itemNotification("fileChange", "patch", false, map[string]any{"status": "inProgress", "changes": []any{}}) +
 		itemNotification("fileChange", "patch", true, map[string]any{"status": "completed", "changes": []any{}}) +
 		itemNotification("webSearch", "web", false, map[string]any{"query": "secret-canary"}) +
