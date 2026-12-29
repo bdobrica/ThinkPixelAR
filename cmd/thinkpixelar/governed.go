@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/bdobrica/ThinkPixelAR/internal/adapters/authority/thinkpixelag"
+	"github.com/bdobrica/ThinkPixelAR/internal/adapters/llmgw"
 	"github.com/bdobrica/ThinkPixelAR/internal/adapters/postgres"
 	"github.com/bdobrica/ThinkPixelAR/internal/adapters/sandboxtransport/control"
 	"github.com/bdobrica/ThinkPixelAR/internal/config/sessionruntimes"
@@ -44,19 +46,20 @@ type governedAuthority struct {
 }
 
 type governedAuthorityRun struct {
-	owner       *governedAuthority
-	grant       authority.Grant
-	claim       thinkpixelag.Claim
-	mutating    sync.Mutex
-	lease       thinkpixelag.Lease
-	activeUntil atomic.Int64
-	bound       *postgres.ExecutionMaterialization // Protected by the owner's mutex.
+	owner              *governedAuthority
+	grant              authority.Grant
+	claim              thinkpixelag.Claim
+	mutating           sync.Mutex
+	lease              thinkpixelag.Lease
+	activeUntil        atomic.Int64
+	maxModelCostMicros *uint64
+	bound              *postgres.ExecutionMaterialization // Protected by the owner's mutex.
 }
 
 func openGovernedAuthority(c governedAuthorityConfig, resolution sessionruntimes.Resolution, profile runtimeprofile.Profile, tenant primitives.ID, requestTimeout, heartbeatInterval time.Duration) (*governedAuthority, error) {
 	dir, dirErr := os.Lstat(c.ToolCredentialDirectory)
-	if _, err := primitives.ParseID(string(c.SubjectID)); err != nil || !filepath.IsAbs(c.ToolCredentialDirectory) ||
-		dirErr != nil || !dir.IsDir() || dir.Mode().Perm() != 0700 || c.MaxRunSeconds == 0 || c.ToolCalls == 0 {
+	if _, err := primitives.ParseID(string(c.SubjectID)); err != nil ||
+		c.ToolCalls > 0 && (!filepath.IsAbs(c.ToolCredentialDirectory) || dirErr != nil || !dir.IsDir() || dir.Mode().Perm() != 0700) || c.MaxRunSeconds == 0 {
 		return nil, errRuntimeConfig
 	}
 	read := func(path string, private bool) ([]byte, error) {
@@ -125,7 +128,8 @@ func (g *governedAuthority) admit(ctx context.Context, caller authority.Caller, 
 	var image struct {
 		Image struct{ Digest string }
 	}
-	if json.Unmarshal(binding.RuntimeSpec, &image) != nil || string(claim.AgentID) != binding.AgentID || claim.VersionDigest != binding.AgentVersionID || claim.Envelope.ImageDigest != image.Image.Digest || !g.supportedEnvelope(claim.Envelope) {
+	modelBudget, supported := g.executionLimits(claim.Envelope)
+	if json.Unmarshal(binding.RuntimeSpec, &image) != nil || string(claim.AgentID) != binding.AgentID || claim.VersionDigest != binding.AgentVersionID || claim.Envelope.ImageDigest != image.Image.Digest || !supported {
 		return authority.Grant{}, authority.ErrDenied
 	}
 	issued := time.Now().UTC()
@@ -156,23 +160,31 @@ func (g *governedAuthority) admit(ctx context.Context, caller authority.Caller, 
 	if len(g.runs) >= 32 {
 		return authority.Grant{}, authority.ErrUnavailable
 	}
-	state := &governedAuthorityRun{owner: g, grant: grant, claim: claim, lease: claim.Lease}
+	state := &governedAuthorityRun{owner: g, grant: grant, claim: claim, lease: claim.Lease, maxModelCostMicros: modelBudget}
 	state.activeUntil.Store(claim.ExpiresAt.UnixNano())
 	g.runs[run] = state
 	return grant, nil
 }
 
-func (g *governedAuthority) supportedEnvelope(envelope thinkpixelag.Envelope) bool {
+func (g *governedAuthority) executionLimits(envelope thinkpixelag.Envelope) (*uint64, bool) {
 	var constraints struct {
-		Duration uint64 `json:"max_execution_time_seconds"`
-		Tools    uint64 `json:"max_tool_calls"`
+		Duration    uint64  `json:"max_execution_time_seconds"`
+		Tools       *uint64 `json:"max_tool_calls"`
+		ModelBudget *uint64 `json:"max_budget_usd_microunits"`
 	}
 	decoder := json.NewDecoder(bytes.NewReader(envelope.Constraints))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&constraints) != nil || constraints.Duration == 0 || constraints.Duration > g.config.MaxRunSeconds || constraints.Tools != g.config.ToolCalls || len(envelope.Resources) != 1 {
-		return false
+	if decoder.Decode(&constraints) != nil || decoder.Decode(new(any)) != io.EOF ||
+		constraints.Duration == 0 || constraints.Duration > g.config.MaxRunSeconds || constraints.Tools == nil || *constraints.Tools != g.config.ToolCalls {
+		return nil, false
 	}
-	return envelope.Resources[0] == (thinkpixelag.Resource{Name: "tool_calls", Unit: "tool_calls", Granted: strconv.FormatUint(constraints.Tools, 10)})
+	tools := thinkpixelag.Resource{Name: "tool_calls", Unit: "tool_calls", Granted: strconv.FormatUint(*constraints.Tools, 10)}
+	if constraints.ModelBudget == nil {
+		return nil, *constraints.Tools > 0 && len(envelope.Resources) == 1 && envelope.Resources[0] == tools
+	}
+	budget := thinkpixelag.Resource{Name: "budget_usd_microunits", Unit: "budget_usd_microunits", Granted: strconv.FormatUint(*constraints.ModelBudget, 10)}
+	return constraints.ModelBudget, *constraints.Tools == 0 && llmgw.SupportsBudgetMicros(*constraints.ModelBudget) && len(envelope.Resources) == 2 &&
+		slices.Contains(envelope.Resources, tools) && slices.Contains(envelope.Resources, budget)
 }
 
 func (g *governedAuthority) live(scope sandbox.Scope, reference, digest string) bool {

@@ -142,3 +142,45 @@ func TestLiveExecutionKey(t *testing.T) {
 	}
 	t.Logf("gateway key %s authenticated the Responses endpoint and was then rejected after retirement", key.ID)
 }
+
+func TestBudgetedMintRequiresExactAcknowledgedPolicy(t *testing.T) {
+	id, err := primitives.NewID(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, err := NewKeys("http://127.0.0.1:8080", "pinned-model", "temporary-caller-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(time.Minute).UTC().Truncate(time.Second)
+	route := BudgetRoute{ProviderID: string(id), ModelID: string(id), MaxOutputTokens: 32}
+	for _, legacy := range []bool{true, false} {
+		k.client.Transport = keyRoundTrip(func(r *http.Request) (*http.Response, error) {
+			var body struct {
+				Budget *budgetPolicy `json:"responses_budget"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Budget == nil ||
+				!body.Budget.DisableTools || body.Budget.LimitNanoUSD != 25000 {
+				t.Fatal("gateway received an unbounded policy")
+			}
+			value := map[string]any{
+				"id": string(id), "key": "sk-budget-synthetic-key-value", "enabled": true,
+				"allowed_models": []string{"pinned-model"}, "expires_at": deadline,
+			}
+			if !legacy {
+				value["responses_budget"] = body.Budget
+			}
+			raw, _ := json.Marshal(value)
+			return &http.Response{StatusCode: http.StatusCreated, Body: io.NopCloser(strings.NewReader(string(raw)))}, nil
+		})
+		key, err := k.MintBudgeted(t.Context(), id, id, deadline, route, 25)
+		if legacy {
+			if err == nil || key.ID != string(id) || len(key.Secret) != 0 {
+				t.Fatal("unacknowledged limit left a usable model key")
+			}
+		} else if err != nil || len(key.Secret) == 0 {
+			t.Fatal("acknowledged limit was rejected")
+		}
+		clear(key.Secret)
+	}
+}

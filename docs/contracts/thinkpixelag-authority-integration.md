@@ -16,8 +16,7 @@ operator selects the admitted Run and provides the demo tenant and subject.
 
 The implementation is scoped to the demo. Full integration still needs the
 authoritative tenant and subject projection, durable reconciliation after
-restart, timeout reporting, and gateway enforcement for cumulative model
-budgets. The review below records the broader release contract and the
+restart, timeout reporting, and budget enforcement beyond the model-only gateway profile below. The review below records the broader release contract and the
 historical gaps found at the cited revision.
 
 ## Current ThinkPixelAG behavior
@@ -212,3 +211,25 @@ No ThinkPixelAG source is modified by ARC-010. These changes are cross-project r
 - `../ThinkPixelAG/internal/domain/run_worker.go`
 - `../ThinkPixelAG/internal/ports/run_worker.go`
 
+
+## Model-only governed evaluation
+
+A governed worker configured with zero tool calls accepts a grant with exact
+`max_tool_calls: 0` and `max_budget_usd_microunits` only when their resource
+entries carry the same values. AR requests no tool credential for this grant.
+The execution host pins an LLMGW `BudgetRoute` in its trusted configuration and
+converts the AG USD micro-unit ceiling to gateway nano-USD. It supplies a
+budgeted, tool-disabled key to the harness only after the gateway acknowledges
+the exact profile. A missing or mismatched acknowledgement stops materialization
+before handing any model credential to the guest.
+
+On completion, the host disables the key and obtains its measured cost from the
+gateway. An unmeasured reservation prevents a confirmed cost receipt. A fenced
+first-generation `execution.started` event carries the verified initializer
+artifact digest and the zero tool ceiling for this lane. The terminal execution
+event carries the optional `model_cost_nano_usd` measured by the gateway.
+
+Adapters may query `GET /v1/executions/{execution_id}?include=compute_release`.
+The authenticated response includes `compute_release_confirmed`. A true value
+requires a terminal Execution and an exact confirmed release for every recorded
+Sandbox binding. Workspaces remain independently owned by their Sessions.

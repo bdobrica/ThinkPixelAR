@@ -78,6 +78,9 @@ type ExecutionRepository interface {
 	GetInput(context.Context, primitives.ID) (string, string, error)
 	Add(context.Context, *execution.Execution) error
 	Get(context.Context, primitives.ID) (*execution.Execution, error)
+	// ComputeReleaseConfirmed reports verified absence for all known Sandbox bindings
+	// of a terminal Execution. A missing binding cannot establish confirmation.
+	ComputeReleaseConfirmed(context.Context, primitives.ID) (bool, error)
 	Update(context.Context, *execution.Execution, uint64) error
 }
 

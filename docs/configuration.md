@@ -226,3 +226,10 @@ records the evidence with the provisioning intent. Live runtime and platform
 qualification belongs to the compute path. See the executable demo for a
 disposable PostgreSQL fixture and the expected response.
 [DEMO-001 reproduction](../cmd/thinkpixelar/README.md#demo-001-create-and-replay-a-session)
+
+For a model-only governed evaluation, set `Governed.ToolCalls` to zero in the
+protected Workspace configuration. Set `Execution.BudgetRoute` in the agentd
+host configuration to an object with `provider_id`, `model_id`, and
+`max_output_tokens` for the approved LLMGW route. Set `Execution.Model` to the
+exact pinned provider model. The Run must contain the matching zero tool grant
+and a USD micro-unit budget. See the [governed integration contract](contracts/thinkpixelag-authority-integration.md#model-only-governed-evaluation).

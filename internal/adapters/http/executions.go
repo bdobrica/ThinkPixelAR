@@ -139,11 +139,12 @@ func getExecution(reader *executions.Reader, authenticate SessionAuthentication)
 			return
 		}
 		id, err := primitives.ParseID(r.PathValue("execution_id"))
-		if err != nil || r.URL.RawQuery != "" {
+		includeComputeRelease := r.URL.RawQuery == "include=compute_release"
+		if err != nil || r.URL.RawQuery != "" && !includeComputeRelease {
 			writeProblem(w, r, 400, "invalid-request", "Invalid Request")
 			return
 		}
-		result, err := reader.Get(r.Context(), caller, id)
+		result, err := reader.Get(r.Context(), caller, id, includeComputeRelease)
 		if err != nil {
 			switch {
 			case errors.Is(err, executions.ErrInvalid):

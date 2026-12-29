@@ -44,6 +44,7 @@ type ExecutionConfig struct {
 	Endpoint, ServerCA, AgentdBuildDigest                              string
 	ModelEndpoint, ModelCAFile, GatewayAdminURL, GatewayAdminTokenFile string
 	Model, MCPEndpoint                                                 string
+	BudgetRoute                                                        *llmgw.BudgetRoute
 	Template                                                           agentsandbox.CodingTemplateConfig
 	NetworkPolicy                                                      *networking.NetworkPolicy
 }
@@ -85,6 +86,7 @@ type TurnResult struct {
 	Completed, Stopped bool
 	Reason             string
 	Usage              *json.RawMessage
+	ModelCostNanoUSD   *uint64
 	Export             *control.CheckpointExport
 }
 
@@ -130,6 +132,9 @@ func (l *executionRuntime) observeExport(ctx context.Context, f *agentdv1.Envelo
 
 func newExecutionRuntime(c Config, conn kube.Connection, settings config.RuntimeSettings) (*executionRuntime, error) {
 	d := *c.Execution
+	if d.BudgetRoute != nil && (!d.BudgetRoute.Valid() || c.Mode != "thinkpixelag") {
+		return nil, ErrHost
+	}
 	if d.NetworkPolicy == nil || d.NetworkPolicy.Namespace != conn.Namespace || d.Template.CapabilityDigest != c.CapabilityDigest ||
 		d.Template.RuntimeClass != c.Substrate.RuntimeClass ||
 		d.Template.ScratchStorageClass == "" || d.Template.TempBytes != c.Substrate.ScratchBytes ||
@@ -281,7 +286,7 @@ func (l *executionRuntime) observe(ctx context.Context, f *agentdv1.Envelope) er
 // RunTurn ties one authenticated START and EXECUTE to the reserved Attempt.
 // The return value reports completion only after STOP was acknowledged and the
 // model credential was retired. An uncertain command is never repeated.
-func (h *Host) RunTurn(ctx context.Context, w postgres.ExecutionMaterialization, storageDigest string, export bool, restore *agentd.RestorePin, mcpToken []byte, beforeStart func(context.Context) error, record func(context.Context, runtimeevent.Type, []byte) error) (result TurnResult, err error) {
+func (h *Host) RunTurn(ctx context.Context, w postgres.ExecutionMaterialization, storageDigest string, export bool, restore *agentd.RestorePin, mcpToken []byte, maxModelCostMicros *uint64, beforeStart func(context.Context) error, record func(context.Context, runtimeevent.Type, []byte) error) (result TurnResult, err error) {
 	l := h.execution
 	result.Reason = "MATERIALIZATION_FAILED"
 	if l == nil || record == nil || !slices.Contains(l.host.Tenants, w.Scope.TenantID) ||
@@ -395,12 +400,33 @@ func (h *Host) RunTurn(ctx context.Context, w postgres.ExecutionMaterialization,
 	payload, _ := json.Marshal(input)
 	defer clear(payload)
 	cfgDigest, handle := agentd.ConfigurationDigest(c), string(ids[2])
-	key, err := l.keys.Mint(ctx, scope.TenantID, scope.ExecutionID, deadline)
+	var key llmgw.Key
+	if maxModelCostMicros == nil {
+		key, err = l.keys.Mint(ctx, scope.TenantID, scope.ExecutionID, deadline)
+	} else if l.config.BudgetRoute != nil {
+		key, err = l.keys.MintBudgeted(ctx, scope.TenantID, scope.ExecutionID, deadline, *l.config.BudgetRoute, *maxModelCostMicros)
+	} else {
+		err = llmgw.ErrKeys
+	}
+	budgeted := maxModelCostMicros != nil && err == nil
 	if key.ID != "" {
 		defer func() {
 			clear(key.Secret)
 			revoke, stop := context.WithTimeout(context.Background(), l.settings.RevokeTimeout.Duration())
 			defer stop()
+			if budgeted {
+				for range 3 {
+					cost, retireErr := l.keys.RetireBudgeted(revoke, key)
+					if retireErr == nil {
+						result.ModelCostNanoUSD = &cost
+						return
+					}
+				}
+				result.Completed = false
+				result.Reason = "MODEL_BUDGET_MEASUREMENT_UNCONFIRMED"
+				err = llmgw.ErrKeys
+				return
+			}
 			for range 3 {
 				if l.keys.Revoke(revoke, key.ID) == nil {
 					return

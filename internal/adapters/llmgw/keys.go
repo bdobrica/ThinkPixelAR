@@ -34,6 +34,7 @@ type Keys struct {
 type Key struct {
 	ID     string
 	Secret []byte
+	budget *budgetPolicy
 }
 
 func (*Keys) String() string     { return "[LLMGW key issuer]" }
@@ -83,6 +84,10 @@ func validAdminToken(token string) bool {
 // Mint has no automatic retry. An ambiguous create can leave an unused key
 // until its cutoff. The name and tags allow the operator to identify that key.
 func (k *Keys) Mint(ctx context.Context, tenant, execution primitives.ID, deadline time.Time) (Key, error) {
+	return k.mint(ctx, tenant, execution, deadline, nil)
+}
+
+func (k *Keys) mint(ctx context.Context, tenant, execution primitives.ID, deadline time.Time, budget *budgetPolicy) (Key, error) {
 	now := time.Now().UTC()
 	deadline = deadline.UTC().Truncate(time.Second)
 	if _, err := primitives.ParseID(string(tenant)); err != nil {
@@ -97,7 +102,8 @@ func (k *Keys) Mint(ctx context.Context, tenant, execution primitives.ID, deadli
 		Rate    int               `json:"rate_limit_per_minute"`
 		Expires time.Time         `json:"expires_at"`
 		Tags    map[string]string `json:"tags"`
-	}{"thinkpixelar-" + string(execution), []string{k.model}, k.rateLimit, deadline, map[string]string{"tenant_id": string(tenant), "execution_id": string(execution)}})
+		Budget  *budgetPolicy     `json:"responses_budget,omitempty"`
+	}{"thinkpixelar-" + string(execution), []string{k.model}, k.rateLimit, deadline, map[string]string{"tenant_id": string(tenant), "execution_id": string(execution)}, budget})
 	ctx, cancel := context.WithTimeout(ctx, k.mintTimeout)
 	defer cancel()
 	res, err := k.call(ctx, http.MethodPost, "/admin/keys", body)
@@ -115,6 +121,7 @@ func (k *Keys) Mint(ctx context.Context, tenant, execution primitives.ID, deadli
 		AllowedModels []string  `json:"allowed_models"`
 		ExpiresAt     time.Time `json:"expires_at"`
 		Enabled       bool
+		Budget        *budgetPolicy `json:"responses_budget"`
 	}
 	if err != nil || len(raw) > 8192 || json.Unmarshal(raw, &created) != nil || !keyID.MatchString(created.ID) {
 		return Key{}, ErrKeys
@@ -124,7 +131,10 @@ func (k *Keys) Mint(ctx context.Context, tenant, execution primitives.ID, deadli
 		// that identity so the caller can still retire it.
 		return Key{ID: created.ID}, ErrKeys
 	}
-	return Key{ID: created.ID, Secret: []byte(created.Key)}, nil
+	if budget != nil && (created.Budget == nil || *created.Budget != *budget || !strings.HasPrefix(created.Key, "sk-budget-")) {
+		return Key{ID: created.ID}, ErrKeys
+	}
+	return Key{ID: created.ID, Secret: []byte(created.Key), budget: budget}, nil
 }
 
 func (k *Keys) Revoke(ctx context.Context, id string) error {

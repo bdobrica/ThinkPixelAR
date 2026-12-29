@@ -66,6 +66,7 @@ func (w *runtimeWorker) runExecution(ctx context.Context, h *agentdhost.Host) {
 	var governed *governedAuthorityRun
 	var mcpToken []byte
 	var beforeStart func(context.Context) error
+	var maxModelCostMicros *uint64
 	bounded, cancelDeadline := context.WithDeadline(ctx, turn.Grant.ExpiresAt)
 	defer cancelDeadline()
 	turnCtx, cancelTurn := context.WithCancelCause(bounded)
@@ -79,17 +80,20 @@ func (w *runtimeWorker) runExecution(ctx context.Context, h *agentdhost.Host) {
 		if governed != nil {
 			go governed.maintain(turnCtx, cancelTurn)
 			beforeStart = governed.start
-			setup, stop := context.WithTimeout(turnCtx, w.settings.ToolCredentialWait.Duration())
-			var retire func() error
-			mcpToken, retire, turnErr = governed.toolCredential(setup)
-			stop()
-			defer clear(mcpToken)
-			if retire != nil {
-				defer func() {
-					if retire() != nil {
-						w.logger.Warn("tool credential request cleanup pending", "execution_id", turn.Scope.ExecutionID)
-					}
-				}()
+			maxModelCostMicros = governed.maxModelCostMicros
+			if governed.owner.config.ToolCalls > 0 {
+				setup, stop := context.WithTimeout(turnCtx, w.settings.ToolCredentialWait.Duration())
+				var retire func() error
+				mcpToken, retire, turnErr = governed.toolCredential(setup)
+				stop()
+				defer clear(mcpToken)
+				if retire != nil {
+					defer func() {
+						if retire() != nil {
+							w.logger.Warn("tool credential request cleanup pending", "execution_id", turn.Scope.ExecutionID)
+						}
+					}()
+				}
 			}
 		}
 		if turnErr != nil {
@@ -97,8 +101,15 @@ func (w *runtimeWorker) runExecution(ctx context.Context, h *agentdhost.Host) {
 		}
 	}
 	if turnErr == nil {
-		result, turnErr = h.RunTurn(turnCtx, turn, w.storage.ConfigurationDigest, checkpoint, restore, mcpToken, beforeStart,
+		result, turnErr = h.RunTurn(turnCtx, turn, w.storage.ConfigurationDigest, checkpoint, restore, mcpToken, maxModelCostMicros, beforeStart,
 			func(ctx context.Context, kind runtimeevent.Type, payload []byte) error {
+				if kind == "execution.started" && maxModelCostMicros != nil && governed.owner.config.ToolCalls == 0 &&
+					turn.Scope.Generation == 1 && turn.ArtifactDigest != "" {
+					payload, _ = json.Marshal(map[string]any{
+						"initial_workspace_artifact_digest": turn.ArtifactDigest,
+						"tool_calls_limit":                  0,
+					})
+				}
 				return w.store.RecordTurnEvent(ctx, turn.Scope, kind, payload, time.Now().UTC())
 			})
 	}
@@ -120,7 +131,7 @@ func (w *runtimeWorker) runExecution(ctx context.Context, h *agentdhost.Host) {
 		result.Reason = "LOCAL_GRANT_RETIREMENT_UNCONFIRMED"
 	}
 	keepForSuspend := checkpoint && result.Export != nil && result.Completed && turnErr == nil
-	if err = w.store.FinishExecutionMaterialization(final, turn, result.Completed && turnErr == nil, result.Stopped, keepForSuspend, result.Reason, result.Usage, time.Now().UTC()); err != nil {
+	if err = w.store.FinishExecutionMaterialization(final, turn, result.Completed && turnErr == nil, result.Stopped, keepForSuspend, result.Reason, result.Usage, result.ModelCostNanoUSD, time.Now().UTC()); err != nil {
 		w.logger.Warn("runtime Execution result commit pending", "execution_id", i.ExecutionID)
 	} else if keepForSuspend {
 		archiveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), w.settings.CheckpointTimeout.Duration())

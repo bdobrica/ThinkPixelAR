@@ -188,6 +188,22 @@ func (r *executionRepository) Get(ctx context.Context, id primitives.ID) (*execu
 	}
 	return execution.Restore(r.tenantID, id, b, deadline, parsed, version, tr, created, updated, timePtr(terminal))
 }
+func (r *executionRepository) ComputeReleaseConfirmed(ctx context.Context, id primitives.ID) (bool, error) {
+	var confirmed bool
+	err := r.tx.QueryRowContext(ctx, `SELECT COALESCE(bool_and(b.state='RELEASED' AND EXISTS (
+		SELECT 1 FROM cleanup_intents c
+		WHERE c.tenant_id=b.tenant_id AND c.owner_id=b.sandbox_binding_id
+		AND c.owner_type='sandbox-binding' AND c.target_type='sandbox' AND c.state='CONFIRMED'
+		AND c.provider_kind=b.provider_kind AND c.external_reference=b.provider_reference
+		AND c.ownership_proof_digest=b.acquire_request_digest
+		AND (b.release_operation_id IS NULL OR c.cleanup_operation_id=b.release_operation_id)
+	)),false) FROM attempts a
+	JOIN executions e ON e.tenant_id=a.tenant_id AND e.execution_id=a.execution_id
+	JOIN sandbox_bindings b ON b.tenant_id=a.tenant_id AND b.attempt_id=a.attempt_id
+	WHERE a.tenant_id=$1 AND a.execution_id=$2 AND e.terminal_at IS NOT NULL`, r.tenantID, id).Scan(&confirmed)
+	return confirmed, wrap("read compute release confirmation", err)
+}
+
 func (r *executionRepository) Update(ctx context.Context, value *execution.Execution, expected uint64) error {
 	if value == nil {
 		return errors.New("execution is required")

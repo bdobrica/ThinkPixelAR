@@ -2,13 +2,20 @@ package postgres_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	httpadapter "github.com/bdobrica/ThinkPixelAR/internal/adapters/http"
 	"github.com/bdobrica/ThinkPixelAR/internal/adapters/postgres"
+	"github.com/bdobrica/ThinkPixelAR/internal/app/execution"
+	"github.com/bdobrica/ThinkPixelAR/internal/ports/clock"
 	"github.com/bdobrica/ThinkPixelAR/internal/ports/sandbox"
+	"github.com/bdobrica/ThinkPixelAR/internal/primitives"
 )
 
 func TestComputeQueueRestartAndObservationFencing(t *testing.T) {
@@ -103,6 +110,39 @@ func TestComputeReleaseIntentReplaysUnderCleanupFence(t *testing.T) {
 	if _, err = db.Exec(`UPDATE executions SET state='CANCELLING',state_version=state_version+1,updated_at=CURRENT_TIMESTAMP WHERE tenant_id=$1 AND execution_id=$2`, r.Scope.TenantID, r.Scope.ExecutionID); err != nil {
 		t.Fatal(err)
 	}
+	storeReader, err := postgres.NewStore(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caller := execution.Caller{TenantID: r.Scope.TenantID, PrincipalDigest: sandbox.Digest([]byte("operator"))}
+	reader, err := execution.NewReader(storeReader, func(_ context.Context, c execution.Caller, sid, eid primitives.ID) error {
+		if c != caller || sid != r.Scope.SessionID || eid != r.Scope.ExecutionID {
+			return execution.ErrDenied
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, err := httpadapter.NewServer(httpadapter.Options{
+		Clock: clock.UTC{}, ExecutionReader: reader,
+		AuthenticateSession: func(*http.Request) (execution.Caller, error) { return caller, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkRelease := func(want bool) {
+		t.Helper()
+		response := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodGet, "/v1/executions/"+string(r.Scope.ExecutionID)+"?include=compute_release", nil)
+		server.Handler().ServeHTTP(response, request)
+		var got execution.Status
+		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &got) != nil ||
+			got.ComputeReleaseConfirmed == nil || *got.ComputeReleaseConfirmed != want {
+			t.Fatalf("compute release confirmation = %s, expected %t", response.Body, want)
+		}
+	}
+	checkRelease(false)
 	restarted, _ := postgres.NewSandboxBindings(db)
 	intent, err = restarted.LoadCompute(ctx, r.Scope.TenantID, r.Scope.SandboxID)
 	if err != nil || !intent.ReleaseAuthorized || intent.Current || intent.Operation != op || intent.Desired != sandbox.ComputeReleased {
@@ -114,6 +154,14 @@ func TestComputeReleaseIntentReplaysUnderCleanupFence(t *testing.T) {
 	if err = restarted.RecordCompute(ctx, intent, sandbox.ComputeObservation{State: sandbox.Released, Code: "COMPUTE_ABSENT", Converged: true}); err != nil {
 		t.Fatal(err)
 	}
+	checkRelease(false) // A release alone cannot confirm a terminal Execution.
+	_, err = db.Exec(`UPDATE executions SET state='CANCELLED',state_version=state_version+1,terminal_at=CURRENT_TIMESTAMP,
+		updated_at=CURRENT_TIMESTAMP,terminal_result_reference='test-result',terminal_result_digest=$3 WHERE tenant_id=$1 AND execution_id=$2`,
+		r.Scope.TenantID, r.Scope.ExecutionID, sandbox.Digest([]byte("test-result")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkRelease(true)
 	jobs, err := restarted.ClaimCompute(ctx, r.Scope.TenantID, id, time.Minute, 2)
 	if err != nil || len(jobs) != 1 {
 		t.Fatal("one stable work per binding", len(jobs), err)

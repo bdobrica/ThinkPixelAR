@@ -14,10 +14,11 @@ import (
 type ReadAccess func(context.Context, Caller, primitives.ID, primitives.ID) error
 
 // Status is the public metadata projection of durable Execution state.
-// It deliberately excludes input, grant credentials and terminal evidence.
+// It excludes input, grant credentials and runtime result contents.
 type Status struct {
 	View
-	RunReference string `json:"run_reference,omitempty"`
+	RunReference            string `json:"run_reference,omitempty"`
+	ComputeReleaseConfirmed *bool  `json:"compute_release_confirmed,omitempty"`
 }
 
 type Reader struct {
@@ -34,7 +35,7 @@ func NewReader(store persistence.TransactionManager, access ReadAccess) (*Reader
 
 // Get reads historical state without validating, renewing or issuing authority.
 // Expiry/cancellation does not erase history or synthesize a lifecycle transition.
-func (r *Reader) Get(ctx context.Context, caller Caller, id primitives.ID) (Status, error) {
+func (r *Reader) Get(ctx context.Context, caller Caller, id primitives.ID, includeComputeRelease bool) (Status, error) {
 	var result Status
 	if _, err := primitives.ParseID(string(caller.TenantID)); err != nil || !digestPattern.MatchString(caller.PrincipalDigest) {
 		return result, ErrDenied
@@ -63,6 +64,13 @@ func (r *Reader) Get(ctx context.Context, caller Caller, id primitives.ID) (Stat
 			return ErrUnavailable
 		}
 		result = Status{View: View{ID: e.ID(), SessionID: b.SessionID, State: e.State(), StateVersion: e.StateVersion(), Generation: b.SessionGeneration, AuthorityMode: mode, AuthorityIssuer: b.AuthorityNamespace, CreatedAt: e.CreatedAt()}, RunReference: b.ExternalRunID}
+		if includeComputeRelease {
+			confirmed, err := repos.Executions().ComputeReleaseConfirmed(ctx, id)
+			if err != nil {
+				return err
+			}
+			result.ComputeReleaseConfirmed = &confirmed
+		}
 		return nil
 	})
 	if err != nil {

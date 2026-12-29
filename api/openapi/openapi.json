@@ -707,6 +707,16 @@
         "tags": [
           "Executions"
         ],
+        "parameters": [
+          {
+            "name": "include",
+            "in": "query",
+            "description": "Request compute_release_confirmed alongside the Execution metadata.",
+            "schema": {
+              "const": "compute_release"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Execution",
@@ -1631,6 +1641,10 @@
           "run_reference": {
             "type": "string",
             "maxLength": 256
+          },
+          "compute_release_confirmed": {
+            "type": "boolean",
+            "description": "Present when requested by include=compute_release. True when the Execution has terminalized and AR has verified absence of all its recorded Sandbox bindings."
           },
           "created_at": {
             "$ref": "#/components/schemas/Time"

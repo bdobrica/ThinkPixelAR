@@ -334,7 +334,7 @@ func (s *Store) RecordTurnEvent(ctx context.Context, scope sandbox.Scope, kind r
 
 // FinishExecutionMaterialization commits a terminal result and cleanup intent. On an
 // unresolved stop, retain the writer reservation and fence the Session.
-func (s *Store) FinishExecutionMaterialization(ctx context.Context, w ExecutionMaterialization, success, stopped, keepForSuspend bool, reason string, usage *json.RawMessage, now time.Time) error {
+func (s *Store) FinishExecutionMaterialization(ctx context.Context, w ExecutionMaterialization, success, stopped, keepForSuspend bool, reason string, usage *json.RawMessage, modelCostNanoUSD *uint64, now time.Time) error {
 	b := w.Scope
 	return s.WithinTransaction(ctx, b.TenantID, func(ctx context.Context, r persistence.Repositories) error {
 		sess, err := r.Sessions().GetForUpdate(ctx, b.SessionID)
@@ -365,10 +365,11 @@ func (s *Store) FinishExecutionMaterialization(ctx context.Context, w ExecutionM
 			next, attemptNext, event = execution.Succeeded, attempt.Succeeded, "execution.completed"
 		}
 		payload, _ := json.Marshal(struct {
-			State  execution.State  `json:"state"`
-			Reason string           `json:"reason_code"`
-			Usage  *json.RawMessage `json:"usage,omitempty"`
-		}{next, reason, usage})
+			State            execution.State  `json:"state"`
+			Reason           string           `json:"reason_code"`
+			Usage            *json.RawMessage `json:"usage,omitempty"`
+			ModelCostNanoUSD *uint64          `json:"model_cost_nano_usd,omitempty"`
+		}{next, reason, usage, modelCostNanoUSD})
 		reference, digest := "/v1/executions/"+string(b.ExecutionID), sandbox.Digest(payload)
 		if err = advanceAttempt(ctx, r, a, attemptNext, &attempt.TerminalResult{Reference: reference, Digest: digest}, now); err != nil {
 			return err
