@@ -103,7 +103,7 @@ func NewResumer(store ResumeStore, materializer ResumeMaterializer) (*Resumer, e
 // the identical request, never a new candidate. Provider calls occur after commit.
 func (s *Resumer) Resume(ctx context.Context, r ResumeRequest) (ResumeResult, error) {
 	// Materialization and independent readiness each have a one-minute budget.
-	// Retain a finite outer budget that permits both on the live homelab lane.
+	// Retain a finite outer budget that permits both probe and handoff reconciliation.
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	i, result, err := s.store.Prepare(ctx, r)

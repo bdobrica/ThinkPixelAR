@@ -20,6 +20,7 @@ def main():
     parser.add_argument("--token-file", type=pathlib.Path, required=True)
     parser.add_argument("--prompt", required=True)
     parser.add_argument("--runtime", default="demo-codex")
+    parser.add_argument("--profile", default="coding-medium-secure")
     parser.add_argument("--artifact")
     parser.add_argument("--digest")
     parser.add_argument("--after-resume", type=pathlib.Path, help="result JSON from thinkpixel-session-resume")
@@ -81,7 +82,7 @@ def main():
         if args.artifact:
             source = {"kind": "artifact", "reference": args.artifact, "digest": args.digest}
         with request("POST", "/v1/sessions", {"agent_runtime_spec_id": args.runtime,
-                     "runtime_profile_id": "coding-homelab-arm64", "source": source}) as res:
+                     "runtime_profile_id": args.profile, "source": source}) as res:
             session = json.load(res)
         session_id = session["id"]
         session_path = f"/v1/sessions/{session_id}/events/stream"

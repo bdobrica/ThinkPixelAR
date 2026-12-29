@@ -125,8 +125,11 @@ func (l *demoLane) observeExport(ctx context.Context, f *agentdv1.Envelope) erro
 func newDemoLane(c Config, conn kube.Connection) (*demoLane, error) {
 	d := *c.Demo
 	if d.NetworkPolicy == nil || d.NetworkPolicy.Namespace != conn.Namespace || d.Template.CapabilityDigest != c.CapabilityDigest ||
-		d.Template.ScratchStorageClass != "ar-bounded-scratch-v1" || d.Template.TempBytes != 32<<20 ||
-		d.Template.NodeSelector["kubernetes.io/hostname"] != c.Homelab.Node || d.Template.UserID != 65532 || d.Template.GroupID != 65532 || d.Template.DNSServer == "" {
+		d.Template.RuntimeClass != c.Substrate.RuntimeClass ||
+		d.Template.ScratchStorageClass == "" || d.Template.TempBytes != c.Substrate.ScratchBytes ||
+		d.Template.NodeSelector["kubernetes.io/hostname"] != c.Substrate.Node ||
+		d.Template.NodeSelector["kubernetes.io/arch"] != c.Substrate.Architecture ||
+		d.Template.UserID <= 0 || d.Template.GroupID <= 0 || d.Template.DNSServer == "" {
 		return nil, ErrHost
 	}
 	ca, err := read(d.ServerCA, 32768, false)
@@ -324,9 +327,13 @@ func (h *Host) RunDemoTurn(ctx context.Context, w postgres.DemoExecution, storag
 		}
 	}
 	scope := w.Scope
+	adapterHash, ok := codex.PinnedSHA256(l.host.Substrate.Architecture)
+	if !ok {
+		return result, ErrHost
+	}
 	r := sandbox.AcquireRequest{Scope: scope, Operation: sandbox.Operation{ID: string(ids[0])}, Deadline: deadline,
 		Profile: w.Grant.Profile, ProfileDigest: pd, ImplementationDigest: impl,
-		Runtime:            sandbox.Runtime{Image: manifest.Image.Reference, Entrypoint: manifest.Entrypoint.Command, Architecture: "arm64"},
+		Runtime:            sandbox.Runtime{Image: manifest.Image.Reference, Entrypoint: manifest.Entrypoint.Command, Architecture: l.host.Substrate.Architecture},
 		Workspace:          sandbox.Attachment{Reference: w.Attachment.Reference, MountPath: "/workspace"},
 		BootstrapReference: "execution/" + string(scope.ExecutionID)}
 	r.Operation.Digest, err = sandbox.RequestDigest(r)
@@ -342,7 +349,7 @@ func (h *Host) RunDemoTurn(ctx context.Context, w postgres.DemoExecution, storag
 	}
 	caps := []string{control.Capability, "rotation.v1", control.ThreadCapability, control.TurnCapability, control.ModelCapability}
 	c := agentd.Config{Version: 1, ControlDeadlineUnixMS: deadline.UnixMilli(), Endpoint: l.config.Endpoint, ServerName: l.host.ServerName, ModelEndpoint: l.config.ModelEndpoint, ModelCA: l.modelCA, DemoExport: export, Restore: restore,
-		BuildDigest: l.config.AgentdBuildDigest, AdapterKind: codex.Kind, AdapterDigest: "sha256:" + codex.LinuxARM64SHA256,
+		BuildDigest: l.config.AgentdBuildDigest, AdapterKind: codex.Kind, AdapterDigest: "sha256:" + adapterHash,
 		Binding: &agentdv1.Binding{TenantId: string(scope.TenantID), SessionId: string(scope.SessionID), ExecutionId: string(scope.ExecutionID),
 			AttemptId: string(scope.AttemptID), SandboxBindingId: string(scope.SandboxID), SessionGeneration: scope.Generation},
 		Protocol: &agentdv1.VersionRange{Major: protocol.Major, MaximumMinor: protocol.Minor}, Limits: protocol.HardLimits(),

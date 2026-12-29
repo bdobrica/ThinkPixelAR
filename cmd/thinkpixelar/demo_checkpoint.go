@@ -33,10 +33,11 @@ type checkpointConfig struct {
 }
 
 type demoCheckpoints struct {
-	db     *sql.DB
-	store  *postgres.Store
-	config checkpointConfig
-	signer demoSigner
+	db           *sql.DB
+	store        *postgres.Store
+	config       checkpointConfig
+	adapterBuild string
+	signer       demoSigner
 }
 
 type demoSigner struct{ key ed25519.PrivateKey }
@@ -54,8 +55,9 @@ func (s demoSigner) Sign(ctx context.Context, data []byte) ([]byte, error) {
 	return ed25519.Sign(s.key, data), nil
 }
 
-func openDemoCheckpoints(c checkpointConfig, db *sql.DB, store *postgres.Store) (*demoCheckpoints, error) {
-	if !filepath.IsAbs(c.Directory) || !filepath.IsAbs(c.SigningKeyFile) {
+func openDemoCheckpoints(c checkpointConfig, arch string, db *sql.DB, store *postgres.Store) (*demoCheckpoints, error) {
+	adapterBuild, ok := codex.PinnedSHA256(arch)
+	if !ok || !filepath.IsAbs(c.Directory) || !filepath.IsAbs(c.SigningKeyFile) {
 		return nil, errDemoConfig
 	}
 	dir, err := os.Lstat(c.Directory)
@@ -77,7 +79,7 @@ func openDemoCheckpoints(c checkpointConfig, db *sql.DB, store *postgres.Store) 
 	if err != nil || !ok {
 		return nil, errDemoConfig
 	}
-	return &demoCheckpoints{db, store, c, demoSigner{private}}, nil
+	return &demoCheckpoints{db, store, c, adapterBuild, demoSigner{private}}, nil
 }
 
 // saveDemoObject creates an immutable object in an operator-only directory.
@@ -169,7 +171,7 @@ func (a *demoCheckpoints) restorePin(ctx context.Context, w postgres.DemoExecuti
 			return public, nil
 		},
 		Compatible: func(_ context.Context, r checkpoints.RuntimeManifest, v []checkpointport.VendorObject) error {
-			if r.AdapterKind != "codex" || r.AdapterVersion != codex.Version || r.AdapterBuild != codex.LinuxARM64SHA256 ||
+			if r.AdapterKind != "codex" || r.AdapterVersion != codex.Version || r.AdapterBuild != a.adapterBuild ||
 				r.SpecDigest != checkpoints.Digest(w.Grant.Runtime.RuntimeSpecDigest) || r.ProfileDigest != checkpoints.Digest(w.Grant.Runtime.RuntimeProfileDigest) ||
 				r.Protocol != (checkpointport.VersionedName{Name: "app-server", Version: "v2"}) ||
 				r.StateFormat != (checkpointport.VersionedName{Name: "codex", Version: "v1"}) || len(v) != 2 || v[0].ID != "restore" || v[1].ID != "rollout" {
@@ -290,7 +292,7 @@ func (a *demoCheckpoints) publishAndSuspend(ctx context.Context, w postgres.Demo
 		SessionID: b.SessionID, WorkspaceID: boundary.WorkspaceID, WorkspaceGenerationID: generation, WorkspaceGeneration: uint64(boundary.ParentGeneration + 1),
 		OperationID: checkpointID, Purpose: checkpointdomain.PurposeCheckpoint,
 		RuntimeSpecID: manifest.RuntimeID, RuntimeSpecDigest: checkpoints.Digest(w.Grant.Runtime.RuntimeSpecDigest),
-		AdapterKind: "codex", AdapterVersion: codex.Version, AdapterBuildDigest: codex.LinuxARM64SHA256,
+		AdapterKind: "codex", AdapterVersion: codex.Version, AdapterBuildDigest: a.adapterBuild,
 		ProtocolName: "app-server", ProtocolVersion: "v2", StateFormatName: "codex", StateFormatVersion: "v1",
 		RuntimeProfileDigest: checkpoints.Digest(w.Grant.Runtime.RuntimeProfileDigest), RetentionDisposition: "retain"}}
 	for _, name := range []string{"restore", "rollout"} {
@@ -335,7 +337,7 @@ func (a *demoCheckpoints) publishAndSuspend(ctx context.Context, w postgres.Demo
 		Compatible: func(_ context.Context, runtime checkpoints.RuntimeManifest, vendors []checkpointport.VendorObject) error {
 			if runtime.SpecDigest != cp.Binding.RuntimeSpecDigest || runtime.ProfileDigest != cp.Binding.RuntimeProfileDigest ||
 				runtime.SpecID != cp.Binding.RuntimeSpecID || runtime.AdapterKind != cp.Binding.AdapterKind ||
-				runtime.AdapterVersion != codex.Version || runtime.AdapterBuild != codex.LinuxARM64SHA256 || len(vendors) != 2 ||
+				runtime.AdapterVersion != codex.Version || runtime.AdapterBuild != a.adapterBuild || len(vendors) != 2 ||
 				vendors[0] != cp.VendorState[0] || vendors[1] != cp.VendorState[1] {
 				return workspace.ErrIntegrity
 			}

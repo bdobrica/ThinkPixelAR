@@ -7,6 +7,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -21,18 +22,25 @@ import (
 	"k8s.io/client-go/dynamic"
 )
 
-// HomelabPin is reviewed operator configuration, not learned from a receipt or
-// workload. The initial reader supports only the qualified ARM64 resource lane.
-type HomelabPin struct {
-	Node, NodeUID, RuntimeClassUID string
-	Artifacts                      map[string]string // qemu, kernel, image, runtime, configuration, cni
+// SubstratePin is reviewed operator configuration describing the target
+// Kubernetes worker and Kata runtime substrate. It is never learned from a
+// receipt or workload.
+type SubstratePin struct {
+	Node, NodeUID       string
+	Architecture        string
+	RuntimeClass        string
+	RuntimeClassUID     string
+	RuntimeHandler      string
+	OverheadCPUMillis   int64
+	OverheadMemoryBytes int64
+	ScratchBytes        int64
+	Artifacts           map[string]string // qemu, kernel, image, runtime, configuration, cni
 }
 
-// HomelabEvidence is a short-lived trusted operator observation. It must be
+// SubstrateEvidence is a short-lived trusted operator observation. It must be
 // collected outside the workload, published atomically in the protected evidence
-// directory, and never manufactured from PodSpec or agentd reports. See the
-// runbook for the observation obligations of its publisher.
-type HomelabEvidence struct {
+// directory, and never manufactured from PodSpec or agentd reports.
+type SubstrateEvidence struct {
 	Version                                               int
 	ObservedAt, ExpiresAt                                 time.Time
 	Scope                                                 sandbox.Scope
@@ -51,26 +59,30 @@ type HomelabEvidence struct {
 	WorkspaceReference                                      string
 	// LiveObjects binds policy, storage and namespace observations to exact API
 	// revisions. Node and RuntimeClass identity are separately checked below.
-	LiveObjects []HomelabObject
+	LiveObjects []SubstrateObject
 	// Evidence digests identify retained trusted measurement records, not flags.
 	NetworkMeasurement, MountMeasurement, ResourceMeasurement string
 }
 
-type HomelabObject struct {
+type SubstrateObject struct {
 	Resource, Namespace, Name, UID, ResourceVersion string
 }
 
-// HomelabVerifier rereads evidence and API identities on every invocation. It
+// SubstrateVerifier rereads evidence and API identities on every invocation. It
 // never caches a successful observation or grants authority. The evidence
 // directory is a trusted AR-only mount, distinct from bootstrap and Workspace.
-type HomelabVerifier struct {
+type SubstrateVerifier struct {
 	client dynamic.Interface
 	root   *os.Root
-	pin    HomelabPin
+	pin    SubstratePin
 }
 
-func NewHomelabVerifier(client dynamic.Interface, directory string, pin HomelabPin) (*HomelabVerifier, error) {
-	if client == nil || !dnsName(pin.Node) || pin.NodeUID == "" || pin.RuntimeClassUID == "" || len(pin.Artifacts) != 6 {
+func NewSubstrateVerifier(client dynamic.Interface, directory string, pin SubstratePin) (*SubstrateVerifier, error) {
+	if client == nil || !dnsName(pin.Node) || pin.NodeUID == "" ||
+		(pin.Architecture != "amd64" && pin.Architecture != "arm64") ||
+		!dnsName(pin.RuntimeClass) || pin.RuntimeClassUID == "" || pin.RuntimeHandler == "" ||
+		pin.OverheadCPUMillis <= 0 || pin.OverheadMemoryBytes <= 0 || pin.ScratchBytes <= 0 ||
+		len(pin.Artifacts) != 6 {
 		return nil, sandbox.ErrInvalid
 	}
 	for _, key := range []string{"qemu", "kernel", "image", "runtime", "configuration", "cni"} {
@@ -88,13 +100,13 @@ func NewHomelabVerifier(client dynamic.Interface, directory string, pin HomelabP
 		return nil, sandbox.ErrInvalid
 	}
 	pin.Artifacts = maps.Clone(pin.Artifacts)
-	return &HomelabVerifier{client: client, root: root, pin: pin}, nil
+	return &SubstrateVerifier{client: client, root: root, pin: pin}, nil
 }
 
-func (v *HomelabVerifier) Close() error { return v.root.Close() }
+func (v *SubstrateVerifier) Close() error { return v.root.Close() }
 
-func (v *HomelabVerifier) Verify(ctx context.Context, b sandbox.Binding, pod *v1.Pod) error {
-	if pod == nil || pod.UID == "" || pod.Spec.NodeName != v.pin.Node || len(pod.Status.ContainerStatuses) != 1 || pod.Spec.RuntimeClassName == nil || *pod.Spec.RuntimeClassName != "kata-qemu-runtime-rs-ar331-bounded" {
+func (v *SubstrateVerifier) Verify(ctx context.Context, b sandbox.Binding, pod *v1.Pod) error {
+	if pod == nil || pod.UID == "" || pod.Spec.NodeName != v.pin.Node || len(pod.Status.ContainerStatuses) != 1 || pod.Spec.RuntimeClassName == nil || *pod.Spec.RuntimeClassName != v.pin.RuntimeClass {
 		return sandbox.ErrIntegrity
 	}
 	// Kubernetes UIDs are opaque: disallow path components rather than assuming
@@ -116,7 +128,7 @@ func (v *HomelabVerifier) Verify(ctx context.Context, b sandbox.Binding, pod *v1
 	if err != nil || len(raw) > 32768 {
 		return sandbox.ErrIntegrity
 	}
-	var e HomelabEvidence
+	var e SubstrateEvidence
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
 	if d.Decode(&e) != nil || d.Decode(new(any)) != io.EOF {
@@ -142,7 +154,7 @@ func (v *HomelabVerifier) Verify(ctx context.Context, b sandbox.Binding, pod *v1
 		classObj, classErr = v.client.Resource(schema.GroupVersionResource{Group: "node.k8s.io", Version: "v1", Resource: "runtimeclasses"}).Get(ctx, *pod.Spec.RuntimeClassName, metav1.GetOptions{})
 	}()
 	for i, ref := range e.LiveObjects {
-		go func(i int, ref HomelabObject) {
+		go func(i int, ref SubstrateObject) {
 			defer wg.Done()
 			group := ""
 			if ref.Resource == "networkpolicies" {
@@ -153,7 +165,7 @@ func (v *HomelabVerifier) Verify(ctx context.Context, b sandbox.Binding, pod *v1
 	}
 	wg.Wait()
 	var node v1.Node
-	if nodeErr != nil || runtime.DefaultUnstructuredConverter.FromUnstructured(nodeObj.Object, &node) != nil || string(node.UID) != v.pin.NodeUID || node.DeletionTimestamp != nil || node.Status.NodeInfo.Architecture != "arm64" {
+	if nodeErr != nil || runtime.DefaultUnstructuredConverter.FromUnstructured(nodeObj.Object, &node) != nil || string(node.UID) != v.pin.NodeUID || node.DeletionTimestamp != nil || node.Status.NodeInfo.Architecture != v.pin.Architecture {
 		return sandbox.ErrIntegrity
 	}
 	ready := false
@@ -169,7 +181,7 @@ func (v *HomelabVerifier) Verify(ctx context.Context, b sandbox.Binding, pod *v1
 	if classErr != nil || runtime.DefaultUnstructuredConverter.FromUnstructured(classObj.Object, &class) != nil || string(class.UID) != v.pin.RuntimeClassUID || class.DeletionTimestamp != nil || class.Handler != e.Handler {
 		return sandbox.ErrIntegrity
 	}
-	if class.Overhead == nil || class.Overhead.PodFixed.Cpu().MilliValue() != 250 || class.Overhead.PodFixed.Memory().Value() != 2415919104 {
+	if class.Overhead == nil || class.Overhead.PodFixed.Cpu().MilliValue() != v.pin.OverheadCPUMillis || class.Overhead.PodFixed.Memory().Value() != v.pin.OverheadMemoryBytes {
 		return sandbox.ErrIntegrity
 	}
 	claims := map[string]*v1.PersistentVolumeClaim{}
@@ -216,12 +228,12 @@ func (v *HomelabVerifier) Verify(ctx context.Context, b sandbox.Binding, pod *v1
 	return nil
 }
 
-func (v *HomelabVerifier) check(b sandbox.Binding, pod *v1.Pod, e HomelabEvidence, now time.Time) error {
+func (v *SubstrateVerifier) check(b sandbox.Binding, pod *v1.Pod, e SubstrateEvidence, now time.Time) error {
 	r := b.Request
 	if e.Version != 1 || e.ObservedAt.After(now) || !e.ExpiresAt.After(now) || e.ExpiresAt.Sub(e.ObservedAt) <= 0 || e.ExpiresAt.Sub(e.ObservedAt) > 30*time.Second || e.Scope != r.Scope || e.RequestDigest != r.Operation.Digest || e.ProviderReference == "" || e.ProviderReference != b.ProviderReference || e.PodUID != string(pod.UID) || e.ContainerID == "" || e.ContainerID != pod.Status.ContainerStatuses[0].ContainerID {
 		return sandbox.ErrIntegrity
 	}
-	if e.NodeUID != v.pin.NodeUID || e.RuntimeClassUID != v.pin.RuntimeClassUID || e.Handler != "kata-qemu-runtime-rs-ar331-bounded" || !maps.Equal(e.Artifacts, v.pin.Artifacts) || e.CRISandboxID == "" || e.QEMUPID <= 0 || e.QEMUStartTicks == 0 || e.KVMDescriptor != "anon_inode:kvm-vm" {
+	if e.NodeUID != v.pin.NodeUID || e.RuntimeClassUID != v.pin.RuntimeClassUID || e.Handler != v.pin.RuntimeHandler || !maps.Equal(e.Artifacts, v.pin.Artifacts) || e.CRISandboxID == "" || e.QEMUPID <= 0 || e.QEMUStartTicks == 0 || e.KVMDescriptor != "anon_inode:kvm-vm" {
 		return sandbox.ErrIntegrity
 	}
 	observedImage := pod.Status.ContainerStatuses[0].ImageID
@@ -234,10 +246,10 @@ func (v *HomelabVerifier) check(b sandbox.Binding, pod *v1.Pod, e HomelabEvidenc
 	} else if !strings.HasSuffix(e.ImageReference, "@"+e.ImageManifest) {
 		return sandbox.ErrIntegrity
 	}
-	if r.Profile.Name != "coding-homelab-arm64" || r.Runtime.Architecture != "arm64" || e.Architecture != "arm64" || e.ImageReference != r.Runtime.Image || !shaDigest.MatchString(e.ImageManifest) || !shaDigest.MatchString(reportedImage) || observedImage != reportedImage {
+	if !slices.Contains(r.Profile.Platform.Architectures, v.pin.Architecture) || r.Runtime.Architecture != v.pin.Architecture || e.Architecture != v.pin.Architecture || e.ImageReference != r.Runtime.Image || !shaDigest.MatchString(e.ImageManifest) || !shaDigest.MatchString(reportedImage) || observedImage != reportedImage {
 		return sandbox.ErrIntegrity
 	}
-	if e.CPUQuota != 100000 || e.CPUPeriod != 100000 || e.MemoryMax != 536870912 || e.HardNProc != 128 || e.ScratchBytes != 33554432 || r.Profile.Resources.CPU.Limit != 1000 || r.Profile.Resources.Memory.Limit != e.MemoryMax || r.Profile.Resources.MaxProcesses != e.HardNProc || e.WorkspaceReference == "" || e.WorkspaceReference != r.Workspace.Reference {
+	if e.CPUPeriod <= 0 || e.CPUQuota <= 0 || e.CPUQuota*1000 != int64(r.Profile.Resources.CPU.Limit)*e.CPUPeriod || e.MemoryMax != r.Profile.Resources.Memory.Limit || e.HardNProc != r.Profile.Resources.MaxProcesses || e.ScratchBytes != v.pin.ScratchBytes || e.WorkspaceReference == "" || e.WorkspaceReference != r.Workspace.Reference {
 		return sandbox.ErrIntegrity
 	}
 	for _, digest := range []string{e.NetworkMeasurement, e.MountMeasurement, e.ResourceMeasurement} {

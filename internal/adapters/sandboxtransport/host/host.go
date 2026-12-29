@@ -65,7 +65,7 @@ type Config struct {
 	Mode, Revision, ListenAddress, ServerName, TrustDomain string
 	ServerCertificate, ServerKey, ClientCA, ClientCAKey    string
 	EvidenceDirectory                                      string
-	Homelab                                                agentsandbox.HomelabPin
+	Substrate                                              agentsandbox.SubstratePin
 	Discovery                                              agentsandbox.DiscoveryPin
 	CapabilityDigest                                       string
 	Tenants                                                []primitives.ID
@@ -78,7 +78,7 @@ type Host struct {
 	server   *grpctransport.Server
 	worker   *agentdbootstrap.Worker
 	db       *sql.DB
-	evidence *agentsandbox.HomelabVerifier
+	evidence *agentsandbox.SubstrateVerifier
 	maintain func(context.Context)
 	demo     *demoLane
 }
@@ -189,7 +189,7 @@ func Open(ctx context.Context, path string, database config.Secret, kc config.Ku
 	if err != nil {
 		return nil, err
 	}
-	h.evidence, err = agentsandbox.NewHomelabVerifier(conn.Client, c.EvidenceDirectory, c.Homelab)
+	h.evidence, err = agentsandbox.NewSubstrateVerifier(conn.Client, c.EvidenceDirectory, c.Substrate)
 	if err != nil {
 		return nil, err
 	}

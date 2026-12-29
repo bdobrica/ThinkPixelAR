@@ -403,7 +403,17 @@ func TestStandaloneKubernetesContinuation(t *testing.T) {
 	e2eCheck(t, err)
 	scriptPath := filepath.Join(archive, "host-proof.py")
 	e2eCheck(t, os.WriteFile(scriptPath, script, 0600))
-	approval := sessionresume.Config{Version: 1, Enabled: true, ExpiresAt: time.Now().Add(15 * time.Minute), Request: rr, Binding: resolution.Binding, Manifest: published.Manifest, PublicKey: private.Public().(ed25519.PublicKey), Issuer: "e2e001", KeyID: "ephemeral-test-key", Directory: archive, SSH: k.host, Namespace: k.namespace, NamespaceUID: e2eUID(k.object("namespace", k.namespace)), Image: k.image, ProofScript: scriptPath, ProofScriptDigest: sandbox.Digest(script)}
+	approval := sessionresume.Config{
+		Version: 1, Enabled: true, ExpiresAt: time.Now().Add(15 * time.Minute),
+		Request: rr, Binding: resolution.Binding, Manifest: published.Manifest,
+		PublicKey: private.Public().(ed25519.PublicKey), Issuer: "e2e001", KeyID: "ephemeral-test-key",
+		Directory: archive, SSH: k.host, WorkerSSH: os.Getenv("THINKPIXELAR_E2E_WORKER_SSH"), SSHIdentityFile: os.Getenv("THINKPIXELAR_E2E_SSH_IDENTITY"),
+		Namespace: k.namespace, NamespaceUID: e2eUID(k.object("namespace", k.namespace)), Image: k.image,
+		Node: k.node, Architecture: "arm64", RuntimeClass: "kata-qemu-runtime-rs-ar331-bounded", RuntimeHandler: "kata-qemu-runtime-rs-ar331-bounded",
+		StorageClass: "local-path", ScratchStorageClass: "ar-bounded-scratch-v1", ScratchBytes: 32 << 20, ScratchRoot: "/thinkpixelar-scratch",
+		UserID: 65532, GroupID: 65532, OfflineProfileDigest: resolution.Binding.RuntimeProfileDigest,
+		ProofScript: scriptPath, ProofScriptDigest: sandbox.Digest(script),
+	}
 	configPath := filepath.Join(archive, "resume.json")
 	configRaw, err := json.Marshal(approval)
 	e2eCheck(t, err)

@@ -15,3 +15,16 @@ const SchemaSHA256 = "00a7d1e78871509b605639efc9b52a2d88fff93179cdaa03180399ccb5
 // LinuxARM64SHA256 pins the executable from the checksum-verified
 // aarch64 musl archive packaged by Dockerfile.codex.
 const LinuxARM64SHA256 = "d18547f82cd1c96d6610efd397cf313a64da3803bc2ee037fe20002ff65d624e"
+
+// PinnedSHA256 returns the checksum-verified Linux Codex executable digest for
+// the requested architecture.
+func PinnedSHA256(arch string) (string, bool) {
+	switch arch {
+	case "amd64":
+		return LinuxAMD64SHA256, true
+	case "arm64":
+		return LinuxARM64SHA256, true
+	default:
+		return "", false
+	}
+}

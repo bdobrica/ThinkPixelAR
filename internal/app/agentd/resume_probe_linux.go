@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 
 	"github.com/bdobrica/ThinkPixelAR/internal/adapters/harness/codex"
@@ -48,8 +49,9 @@ func ProbeResume(ctx context.Context, in ResumeProbe) (ResumeProof, error) {
 	if _, err := selected.RestorePath("/workspace"); err != nil {
 		return proof, ErrCheckpoint
 	}
+	expectedHash, ok := codex.PinnedSHA256(runtime.GOARCH)
 	binary, err := os.ReadFile(codex.Command()[0])
-	if err != nil || probeHash(binary) != codex.LinuxARM64SHA256 {
+	if !ok || err != nil || probeHash(binary) != expectedHash {
 		return proof, ErrCheckpoint
 	}
 	// A crashed caller cannot leave a userspace lock held. This also excludes two

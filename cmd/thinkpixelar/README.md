@@ -50,11 +50,13 @@ transition to `READY` are the next demo step.
 Extend the local Session service above with
 `THINKPIXELAR_LOCAL_DEMO_CONFIG_FILE`. The operator-owned JSON file contains
 `Version` (1), `NamespaceUID`, `RuntimeClass`, `RuntimeClassUID`,
-`StorageClass` (`local-path`) and `StorageClassUID`. Set
+`RuntimeHandler`, `StorageClass`, `StorageClassUID`, `StorageProvisioner`,
+`UserID`, and `GroupID`. Set
 `THINKPIXELAR_KUBERNETES_NAMESPACE` to an isolated namespace with restricted
-Pod Security and default-deny network policy. Use the bounded Kata runtime
-class `kata-qemu-runtime-rs-ar331-bounded` and an approved ARM64 image pinned
-by digest. In development, set `THINKPIXELAR_KUBERNETES_MODE=development` and
+Pod Security and default-deny network policy, using an operator-configured
+microVM RuntimeClass and an approved image pinned by digest for the target
+architecture (`amd64` or `arm64`). In development, set
+`THINKPIXELAR_KUBERNETES_MODE=development` and
 `THINKPIXELAR_KUBERNETES_KUBECONFIG` to an operator-protected kubeconfig. The
 worker reads the pinned namespace, RuntimeClass and StorageClass, manages its
 own Pods and PVCs, and projects no Kubernetes credential into the initializer.

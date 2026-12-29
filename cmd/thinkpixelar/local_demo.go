@@ -8,7 +8,6 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"slices"
 	"time"
 
 	"github.com/bdobrica/ThinkPixelAR/internal/adapters/authority/local"
@@ -39,8 +38,9 @@ var errDemoConfig = errors.New("invalid or unqualified local demo configuration"
 type demoConfig struct {
 	Version int
 	kubeworkspace.LocalQualification
-	Artifact   *kubeworkspace.InitialArtifact
-	Checkpoint *checkpointConfig
+	UserID, GroupID int64
+	Artifact        *kubeworkspace.InitialArtifact
+	Checkpoint      *checkpointConfig
 }
 
 type workspaceScope struct{}
@@ -75,7 +75,7 @@ func openDemo(ctx context.Context, path string, cfg config.Config, store *postgr
 	var d demoConfig
 	dec := json.NewDecoder(io.LimitReader(f, 32769))
 	dec.DisallowUnknownFields()
-	if dec.Decode(&d) != nil || dec.Decode(new(any)) != io.EOF || d.Version != 1 || d.NamespaceUID == "" || d.RuntimeClassUID == "" || d.StorageClassUID == "" || d.StorageClass != "local-path" {
+	if dec.Decode(&d) != nil || dec.Decode(new(any)) != io.EOF || d.Version != 1 || d.NamespaceUID == "" || d.RuntimeClass == "" || d.RuntimeClassUID == "" || d.RuntimeHandler == "" || d.StorageClass == "" || d.StorageClassUID == "" || d.StorageProvisioner == "" || d.UserID <= 0 || d.GroupID <= 0 {
 		return nil, errDemoConfig
 	}
 	kc, err := config.LoadKubernetes(os.LookupEnv)
@@ -98,7 +98,7 @@ func openDemo(ctx context.Context, path string, cfg config.Config, store *postgr
 		return nil, errDemoConfig
 	}
 	profile, _, _, _, _, ok := registry.Lookup(spec.Profile.Name)
-	if !ok || profile.IsolationClass != "microvm-strong" || profile.Storage.AccessMode != "single-writer" || profile.Storage.EncryptionRequired || profile.Storage.WorkspaceBytes < 16<<20 || !slices.Equal(profile.Platform.Architectures, []string{"arm64"}) {
+	if !ok || profile.IsolationClass != "microvm-strong" || profile.Storage.AccessMode != "single-writer" || profile.Storage.EncryptionRequired || profile.Storage.WorkspaceBytes < 16<<20 || len(profile.Platform.Architectures) != 1 || (profile.Platform.Architectures[0] != "amd64" && profile.Platform.Architectures[0] != "arm64") {
 		return nil, errDemoConfig
 	}
 	resolution, err := catalog.Resolve(cfg.LocalSessions.RuntimeID, profile.Name)
@@ -122,7 +122,7 @@ func openDemo(ctx context.Context, path string, cfg config.Config, store *postgr
 		if d.Artifact == nil {
 			return nil, errDemoConfig
 		}
-		archive, err = openDemoCheckpoints(*d.Checkpoint, db, store)
+		archive, err = openDemoCheckpoints(*d.Checkpoint, profile.Platform.Architectures[0], db, store)
 		if err != nil {
 			return nil, err
 		}
@@ -203,7 +203,7 @@ func openDemo(ctx context.Context, path string, cfg config.Config, store *postgr
 	if err != nil {
 		return nil, err
 	}
-	initializer, err := kubeworkspace.NewEmptyInitializer(provider, kubeworkspace.EmptyConfig{Image: spec.Image.Reference, RuntimeClass: d.RuntimeClass, UID: 65532, GID: 65532, Artifact: d.Artifact}, func(ctx context.Context, _ kubeworkspace.EmptyConfig) error { return qualify(ctx) })
+	initializer, err := kubeworkspace.NewEmptyInitializer(provider, kubeworkspace.EmptyConfig{Image: spec.Image.Reference, RuntimeClass: d.RuntimeClass, UID: d.UserID, GID: d.GroupID, Artifact: d.Artifact}, func(ctx context.Context, _ kubeworkspace.EmptyConfig) error { return qualify(ctx) })
 	if err != nil {
 		return nil, err
 	}

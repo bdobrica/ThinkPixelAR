@@ -14,11 +14,13 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"time"
 
 	"github.com/bdobrica/ThinkPixelAR/internal/adapters/harness/codex"
 	checkpoints "github.com/bdobrica/ThinkPixelAR/internal/app/checkpoint"
 	sessions "github.com/bdobrica/ThinkPixelAR/internal/app/session"
+	"github.com/bdobrica/ThinkPixelAR/internal/domain/runtimeprofile"
 	domain "github.com/bdobrica/ThinkPixelAR/internal/domain/session"
 	port "github.com/bdobrica/ThinkPixelAR/internal/ports/checkpoint"
 	"github.com/bdobrica/ThinkPixelAR/internal/ports/sandbox"
@@ -27,24 +29,34 @@ import (
 	canonical "github.com/cyberphone/json-canonicalization/go/src/webpki.org/jsoncanonicalizer"
 )
 
-// Config approves one exact request and immutable export for a finite interval.
-// This is AR operator policy, not input accepted from HTTP, vendor state or a
-// workspace. The lane supports local authority, one bounded Workspace file and
-// Codex's two export objects. It cannot be used as AG or gateway admission.
+// Config approves one exact request, target substrate and immutable export for
+// a finite interval. This is AR operator policy, not input accepted from HTTP,
+// vendor state or a workspace. The lane supports local authority, one bounded
+// Workspace file and Codex's two export objects. It cannot be used as AG or
+// gateway admission.
 type Config struct {
-	Version                             int
-	Enabled                             bool
-	ExpiresAt                           time.Time
-	Request                             sessions.ResumeRequest
-	Binding                             domain.RuntimeBinding
-	Manifest                            []byte
-	PublicKey                           []byte
-	Issuer, KeyID                       string
-	Directory                           string
-	SSH, Namespace, NamespaceUID, Image string
-	ProofScript, ProofScriptDigest      string
-	Handoff                             bool
-	ScratchRoot                         string
+	Version                         int
+	Enabled                         bool
+	ExpiresAt                       time.Time
+	Request                         sessions.ResumeRequest
+	Binding                         domain.RuntimeBinding
+	Manifest                        []byte
+	PublicKey                       []byte
+	Issuer, KeyID                   string
+	Directory                       string
+	SSH, WorkerSSH, SSHIdentityFile string
+	Namespace, NamespaceUID, Image  string
+	Node, Architecture              string
+	RuntimeClass, RuntimeHandler    string
+	StorageClass                    string
+	ScratchStorageClass             string
+	ScratchBytes                    int64
+	UserID, GroupID                 int64
+	OfflineProfileDigest            string
+	OfflineNetworkPolicyRef         string
+	ProofScript, ProofScriptDigest  string
+	Handoff                         bool
+	ScratchRoot                     string
 }
 
 type manifest struct {
@@ -54,11 +66,22 @@ type manifest struct {
 }
 
 type Bundle struct {
-	config   Config
-	path     string
-	manifest manifest
-	retire   func(context.Context, sessions.ResumeRequest, func(context.Context, sessions.ResumeIntent, sessions.ResumeObservation) error) error
+	config       Config
+	path         string
+	profile      runtimeprofile.Profile
+	adapterBuild string
+	manifest     manifest
+	retire       func(context.Context, sessions.ResumeRequest, func(context.Context, sessions.ResumeIntent, sessions.ResumeObservation) error) error
 }
+
+var (
+	sshHostPattern   = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9@._-]*$`)
+	k8sNamePattern   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$`)
+	k8sNodePattern   = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$`)
+	imageRefPattern  = regexp.MustCompile(`^[a-zA-Z0-9./:_-]+@sha256:[a-f0-9]{64}$`)
+	shaDigestPattern = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
+	absDirPattern    = regexp.MustCompile(`^(/[A-Za-z0-9._-]+)+$`)
+)
 
 func ReadFile(path string, limit int64) ([]byte, error) {
 	info, err := os.Lstat(path)
@@ -92,7 +115,17 @@ func Load(path string) (*Bundle, error) {
 	if d.Decode(&c) != nil || d.Decode(new(any)) != io.EOF {
 		return nil, workspace.ErrInvalid
 	}
-	if c.Version != 1 || c.Request.Validate() != nil || len(c.PublicKey) != ed25519.PublicKeySize || c.Issuer == "" || c.KeyID == "" || c.Binding.AuthorityMode != "LOCAL" || c.Binding.AuthorityNamespace != "thinkpixelar/local" || !filepath.IsAbs(c.Directory) || !regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*$`).MatchString(c.SSH) || !regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$`).MatchString(c.Namespace) || c.NamespaceUID == "" || !regexp.MustCompile(`^[a-zA-Z0-9./:_-]+@sha256:[a-f0-9]{64}$`).MatchString(c.Image) {
+	adapterBuild, archOK := codex.PinnedSHA256(c.Architecture)
+	if c.Version != 1 || c.Request.Validate() != nil || len(c.PublicKey) != ed25519.PublicKeySize ||
+		c.Issuer == "" || c.KeyID == "" || c.Binding.AuthorityMode != "LOCAL" || c.Binding.AuthorityNamespace != "thinkpixelar/local" ||
+		!filepath.IsAbs(c.Directory) || !sshHostPattern.MatchString(c.SSH) || !sshHostPattern.MatchString(c.WorkerSSH) ||
+		(c.SSHIdentityFile != "" && (!filepath.IsAbs(c.SSHIdentityFile) || !absDirPattern.MatchString(c.SSHIdentityFile))) ||
+		!k8sNamePattern.MatchString(c.Namespace) || c.NamespaceUID == "" || !imageRefPattern.MatchString(c.Image) ||
+		!k8sNodePattern.MatchString(c.Node) || !archOK ||
+		!k8sNamePattern.MatchString(c.RuntimeClass) || c.RuntimeHandler == "" ||
+		!k8sNamePattern.MatchString(c.StorageClass) || !k8sNamePattern.MatchString(c.ScratchStorageClass) ||
+		c.ScratchBytes < 16<<20 || !absDirPattern.MatchString(c.ScratchRoot) ||
+		c.UserID <= 0 || c.GroupID <= 0 || !shaDigestPattern.MatchString(c.OfflineProfileDigest) {
 		return nil, workspace.ErrInvalid
 	}
 	var spec struct {
@@ -103,11 +136,12 @@ func Load(path string) (*Bundle, error) {
 	if json.Unmarshal(c.Binding.RuntimeSpec, &spec) != nil || spec.Image.Reference != c.Image || c.Binding.RuntimeSpecDigest != sandbox.Digest(c.Binding.RuntimeSpec) || !qualifiedProfile(c) {
 		return nil, workspace.ErrIntegrity
 	}
-	if c.ScratchRoot != "" && (!c.Handoff || !regexp.MustCompile(`^(/[A-Za-z0-9_-]+)+$`).MatchString(c.ScratchRoot)) {
-		return nil, workspace.ErrInvalid
+	var profile runtimeprofile.Profile
+	if json.Unmarshal(c.Binding.RuntimeProfileSnapshot, &profile) != nil || profile.ValidateConstraints() != nil || !slices.Contains(profile.Platform.Architectures, c.Architecture) {
+		return nil, workspace.ErrIntegrity
 	}
-	b := &Bundle{config: c, path: path}
-	if json.Unmarshal(c.Manifest, &b.manifest) != nil || b.manifest.Runtime.AdapterVersion != codex.Version || b.manifest.Runtime.AdapterBuild != codex.LinuxARM64SHA256 || b.manifest.Runtime.SpecDigest != checkpoints.Digest(c.Binding.RuntimeSpecDigest) || b.manifest.Runtime.ProfileDigest != checkpoints.Digest(c.Binding.RuntimeProfileDigest) || len(b.manifest.Vendors) != 2 {
+	b := &Bundle{config: c, path: path, profile: profile, adapterBuild: adapterBuild}
+	if json.Unmarshal(c.Manifest, &b.manifest) != nil || b.manifest.Runtime.AdapterVersion != codex.Version || b.manifest.Runtime.AdapterBuild != adapterBuild || b.manifest.Runtime.SpecDigest != checkpoints.Digest(c.Binding.RuntimeSpecDigest) || b.manifest.Runtime.ProfileDigest != checkpoints.Digest(c.Binding.RuntimeProfileDigest) || len(b.manifest.Vendors) != 2 {
 		return nil, workspace.ErrIntegrity
 	}
 	runtime := b.manifest.Runtime
@@ -126,30 +160,32 @@ func Load(path string) (*Bundle, error) {
 }
 
 func qualifiedProfile(c Config) bool {
-	const offline = "sha256:4b83749db369501e78e94290609add6a25e8f0ee5999aa10729b448759922a0a"
 	if sandbox.Digest(c.Binding.RuntimeProfileSnapshot) != c.Binding.RuntimeProfileDigest {
 		return false
 	}
 	if !c.Handoff {
-		return c.Binding.RuntimeProfileDigest == offline
+		return c.Binding.RuntimeProfileDigest == c.OfflineProfileDigest
+	}
+	if c.OfflineNetworkPolicyRef == "" {
+		return false
 	}
 	// The probe remains offline. Its resource, security, and storage envelope
-	// must be exactly the qualified one, with only the next Execution's network
-	// profile selecting ThinkPixel connectivity.
+	// must match the operator-approved offline profile, with only the next
+	// Execution's network profile selecting ThinkPixel connectivity.
 	var p map[string]any
 	if json.Unmarshal(c.Binding.RuntimeProfileSnapshot, &p) != nil {
 		return false
 	}
 	network, ok := p["network"].(map[string]any)
 	implementation, valid := p["implementation"].(map[string]any)
-	if !ok || !valid || network["profile"] != "thinkpixel-only" || implementation["network_policy_ref"] != "homelab-llmgw-v1" {
+	if !ok || !valid || network["profile"] != "thinkpixel-only" {
 		return false
 	}
 	network["profile"] = "none"
-	implementation["network_policy_ref"] = "homelab-offline-v1"
+	implementation["network_policy_ref"] = c.OfflineNetworkPolicyRef
 	data, _ := json.Marshal(p)
 	raw, err := canonical.Transform(data)
-	return err == nil && sandbox.Digest(raw) == offline
+	return err == nil && sandbox.Digest(raw) == c.OfflineProfileDigest
 }
 
 func (b *Bundle) current() error {

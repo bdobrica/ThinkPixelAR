@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Publish the bounded homelab receipt from a trusted operator environment.
+"""Test/homelab environment evidence collector (NOT part of the AR release binary).
 
-The only guest execs are fixed, read-only qualification probes. Model and
-supervisor commands use agentd. Any incomplete observation withholds the receipt.
+Publishes short-lived Kata substrate receipts from a trusted operator
+environment for local qualification. The only guest execs are fixed, read-only
+qualification probes. Model and supervisor commands use agentd. Any incomplete
+observation withholds the receipt.
 """
 import argparse
 import concurrent.futures
@@ -20,7 +22,6 @@ import time
 
 
 HERE = pathlib.Path(__file__).resolve().parent
-HANDLER = "kata-qemu-runtime-rs-ar331-bounded"
 SSH_CONTROL = tempfile.TemporaryDirectory(prefix="ar-evidence-ssh-")
 
 
@@ -63,7 +64,11 @@ def ssh(address, args, data=None):
 class Collector:
     def __init__(self, config, api, worker):
         self.config = config
-        self.pin = config["Homelab"]
+        self.pin = config["Substrate"]
+        self.runtime_class = self.pin["RuntimeClass"]
+        self.handler = self.pin["RuntimeHandler"]
+        self.arch = self.pin["Architecture"]
+        self.scratch_bytes = int(self.pin["ScratchBytes"])
         self.api = api
         self.worker = worker
         self.path = pathlib.Path(config["EvidenceDirectory"])
@@ -108,7 +113,7 @@ class Collector:
                 any(o["uid"] == uid and o.get("controller") for o in pod["metadata"]["ownerReferences"]),
                 "Sandbox or Pod ownership changed")
         require(pod["status"]["phase"] == "Running" and pod["spec"]["nodeName"] == self.pin["Node"]
-                and pod["spec"]["runtimeClassName"] == HANDLER, "Pod is not running on the pinned worker")
+                and pod["spec"]["runtimeClassName"] == self.runtime_class, "Pod is not running on the pinned worker")
         containers = pod["status"]["containerStatuses"]
         require(len(containers) == 1 and "running" in containers[0]["state"], "guest is not running")
         container = containers[0]
@@ -118,7 +123,7 @@ class Collector:
         require(re.fullmatch(r"sha256:[a-f0-9]{64}", reported_image), "guest image has no verified digest")
         policy = self.config["Demo"]["NetworkPolicy"]
         node = self.get("node", self.pin["Node"])
-        rc = self.get("runtimeclass", HANDLER)
+        rc = self.get("runtimeclass", self.runtime_class)
         require(node["metadata"]["uid"] == self.pin["NodeUID"] and rc["metadata"]["uid"] == self.pin["RuntimeClassUID"],
                 "node or RuntimeClass identity changed")
         objects = []
@@ -152,7 +157,7 @@ class Collector:
 
         def host_proof():
             return json.loads(ssh(self.worker, ["sudo", "python3", "-", "--namespace", ns, "--name", name,
-                                               "--uid", pod_uid, "--handler", HANDLER],
+                                               "--uid", pod_uid, "--handler", self.handler],
                                   (HERE / "kata-host-proof.py").read_bytes()))
 
         def guest_probe():
@@ -220,11 +225,15 @@ class Collector:
         if reported_image != image_manifest:
             raw_index = ssh(self.worker, ["sudo", "k3s", "ctr", "content", "get", reported_image])
             require(digest(raw_index) == reported_image, "containerd reported index digest changed")
-            arm64 = [item["digest"] for item in json.loads(raw_index).get("manifests", [])
-                     if item.get("platform", {}).get("os") == "linux"
-                     and item.get("platform", {}).get("architecture") == "arm64"]
-            require(arm64 == [image_manifest], "reported OCI index does not select the pinned ARM64 manifest")
-        require(measured[:3] == ["100000 100000", "536870912", "128"] and
+            selected = [item["digest"] for item in json.loads(raw_index).get("manifests", [])
+                        if item.get("platform", {}).get("os") == "linux"
+                        and item.get("platform", {}).get("architecture") == self.arch]
+            require(selected == [image_manifest], "reported OCI index does not select the pinned manifest")
+        cpu_limit = int(profile["resources"]["cpu_millis"]["limit"])
+        mem_limit = int(profile["resources"]["memory_bytes"]["limit"])
+        max_procs = int(profile["resources"]["max_processes"])
+        cpu_quota = cpu_limit * 100
+        require(measured[:3] == [f"{cpu_quota} 100000", str(mem_limit), str(max_procs)] and
                 set(measured[3:]) == {"/workspace", "/state", "/tmp"}, "limits or mounts differ from the qualified lane")
         kind = mounts["tmp"]["path"]
         scratch = ssh(self.worker, ["sudo", "findmnt", "-J", "-T", kind])
@@ -232,7 +241,7 @@ class Collector:
         require(backing["target"] == kind and backing["fstype"] == "ext4" and backing["source"].startswith("/dev/loop"),
                 "scratch is not an independently mounted bounded filesystem")
         block_bytes = int(ssh(self.worker, ["sudo", "blockdev", "--getsize64", backing["source"]]))
-        require(block_bytes == 32 << 20, "scratch backing is not 32 MiB")
+        require(block_bytes == self.scratch_bytes, "scratch backing size mismatch")
         artifact = {k: "sha256:" + v for k, v in qemu["artifact_sha256"].items()}
         for key in ("runtime", "configuration", "cni"):
             target = self.config["ArtifactPaths"][key]
@@ -248,11 +257,11 @@ class Collector:
         receipt = dict(Version=1, ObservedAt=utc(observed), ExpiresAt=utc(expires), Scope=scope,
                        RequestDigest=request["Operation"]["Digest"], ProviderReference=binding["ProviderReference"],
                        PodUID=pod_uid, ContainerID=container["containerID"], NodeUID=self.pin["NodeUID"],
-                       RuntimeClassUID=self.pin["RuntimeClassUID"], Handler=HANDLER, Artifacts=artifact,
+                       RuntimeClassUID=self.pin["RuntimeClassUID"], Handler=self.handler, Artifacts=artifact,
                        CRISandboxID=qemu["cri_sandbox_id"], QEMUPID=qemu["qemu_pid"], QEMUStartTicks=qemu["qemu_start_ticks"],
                        KVMDescriptor="anon_inode:kvm-vm", ImageReference=image, ImageManifest=image_manifest,
-                       ReportedImageDigest=reported_image, Architecture="arm64",
-                       CPUQuota=100000, CPUPeriod=100000, MemoryMax=536870912, HardNProc=128, ScratchBytes=block_bytes,
+                       ReportedImageDigest=reported_image, Architecture=self.arch,
+                       CPUQuota=cpu_quota, CPUPeriod=100000, MemoryMax=mem_limit, HardNProc=max_procs, ScratchBytes=block_bytes,
                        WorkspaceReference=request["Workspace"]["Reference"], LiveObjects=objects,
                        NetworkMeasurement=self.record(net_record),
                        MountMeasurement=self.record({"scope": scope, "mounts": mounts, "scratch": backing, "guest": measured[3:]}),

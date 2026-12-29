@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -21,6 +22,7 @@ import (
 	sessions "github.com/bdobrica/ThinkPixelAR/internal/app/session"
 	"github.com/bdobrica/ThinkPixelAR/internal/ports/sandbox"
 	"github.com/bdobrica/ThinkPixelAR/internal/ports/workspace"
+	"k8s.io/apimachinery/pkg/api/resource"
 )
 
 // The SSH alias resolves through the operator's existing configuration. Every
@@ -35,13 +37,13 @@ func (b *boundedOutput) Write(p []byte) (int, error) {
 	return b.Buffer.Write(p)
 }
 func quote(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
-func remote(ctx context.Context, host string, input []byte, words ...string) ([]byte, error) {
+func remote(ctx context.Context, host, identityFile string, input []byte, words ...string) ([]byte, error) {
 	for n := range words {
 		words[n] = quote(words[n])
 	}
 	args := []string{"-F", filepath.Join(os.Getenv("HOME"), ".ssh/config"), "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"}
-	if host == "pi@10.10.10.12" {
-		args = append(args, "-i", filepath.Join(os.Getenv("HOME"), ".ssh/id_k3spi"))
+	if identityFile != "" {
+		args = append(args, "-i", identityFile)
 	}
 	args = append(args, host, strings.Join(words, " "))
 	cmd := exec.CommandContext(ctx, "ssh", args...)
@@ -56,7 +58,7 @@ func remote(ctx context.Context, host string, input []byte, words ...string) ([]
 	return out.Bytes(), nil
 }
 func (b *Bundle) command(ctx context.Context, input []byte, args ...string) ([]byte, error) {
-	return remote(ctx, b.config.SSH, input, append([]string{"sudo", "kubectl", "-n", b.config.Namespace}, args...)...)
+	return remote(ctx, b.config.SSH, b.config.SSHIdentityFile, input, append([]string{"sudo", "kubectl", "-n", b.config.Namespace}, args...)...)
 }
 func (b *Bundle) get(ctx context.Context, kind, name string) (map[string]any, error) {
 	raw, err := b.command(ctx, nil, "get", kind, name, "--ignore-not-found", "-o", "json")
@@ -164,8 +166,50 @@ func (b *Bundle) namespace(ctx context.Context) error {
 	}
 	return nil
 }
+func (b *Bundle) scratchSize() string {
+	return resource.NewQuantity(b.config.ScratchBytes, resource.BinarySI).String()
+}
 func (b *Bundle) spec(name string) map[string]any {
-	pod := map[string]any{"runtimeClassName": "kata-qemu-runtime-rs-ar331-bounded", "automountServiceAccountToken": false, "enableServiceLinks": false, "restartPolicy": "Never", "activeDeadlineSeconds": 1800, "terminationGracePeriodSeconds": 5, "nodeSelector": map[string]string{"kubernetes.io/hostname": "k3spi-02", "kubernetes.io/arch": "arm64"}, "securityContext": map[string]any{"runAsNonRoot": true, "runAsUser": 65532, "runAsGroup": 65532, "fsGroup": 65532, "seccompProfile": map[string]string{"type": "RuntimeDefault"}}, "containers": []any{map[string]any{"name": "probe", "image": b.config.Image, "imagePullPolicy": "Never", "command": []string{"/usr/local/bin/thinkpixel-resume-probe", "-idle"}, "securityContext": map[string]any{"allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "capabilities": map[string]any{"drop": []string{"ALL"}}}, "resources": map[string]any{"requests": map[string]string{"cpu": "250m", "memory": "256Mi", "ephemeral-storage": "64Mi"}, "limits": map[string]string{"cpu": "1", "memory": "512Mi", "ephemeral-storage": "128Mi"}}, "volumeMounts": []any{map[string]string{"name": "workspace", "mountPath": "/workspace"}, map[string]string{"name": "state", "mountPath": "/state"}, map[string]string{"name": "scratch", "mountPath": "/tmp"}}}}, "volumes": []any{map[string]any{"name": "workspace", "persistentVolumeClaim": map[string]string{"claimName": name + "-workspace"}}, map[string]any{"name": "state", "persistentVolumeClaim": map[string]string{"claimName": name + "-state"}}, map[string]any{"name": "scratch", "ephemeral": map[string]any{"volumeClaimTemplate": map[string]any{"spec": map[string]any{"storageClassName": "ar-bounded-scratch-v1", "accessModes": []string{"ReadWriteOnce"}, "resources": map[string]any{"requests": map[string]string{"storage": "32Mi"}}}}}}}}
+	res := b.profile.Resources
+	reqCPU := resource.NewMilliQuantity(res.CPU.Request, resource.DecimalSI).String()
+	limCPU := resource.NewMilliQuantity(res.CPU.Limit, resource.DecimalSI).String()
+	reqMem := resource.NewQuantity(res.Memory.Request, resource.BinarySI).String()
+	limMem := resource.NewQuantity(res.Memory.Limit, resource.BinarySI).String()
+	reqEph := resource.NewQuantity(res.EphemeralStorage.Request, resource.BinarySI).String()
+	limEph := resource.NewQuantity(res.EphemeralStorage.Limit, resource.BinarySI).String()
+	pod := map[string]any{
+		"runtimeClassName":              b.config.RuntimeClass,
+		"automountServiceAccountToken":  false,
+		"enableServiceLinks":            false,
+		"restartPolicy":                 "Never",
+		"activeDeadlineSeconds":         1800,
+		"terminationGracePeriodSeconds": 5,
+		"nodeSelector":                  map[string]string{"kubernetes.io/hostname": b.config.Node, "kubernetes.io/arch": b.config.Architecture},
+		"securityContext":               map[string]any{"runAsNonRoot": true, "runAsUser": b.config.UserID, "runAsGroup": b.config.GroupID, "fsGroup": b.config.GroupID, "seccompProfile": map[string]string{"type": "RuntimeDefault"}},
+		"containers": []any{map[string]any{
+			"name": "probe", "image": b.config.Image, "imagePullPolicy": "Never",
+			"command":         []string{"/usr/local/bin/thinkpixel-resume-probe", "-idle"},
+			"securityContext": map[string]any{"allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "capabilities": map[string]any{"drop": []string{"ALL"}}},
+			"resources": map[string]any{
+				"requests": map[string]string{"cpu": reqCPU, "memory": reqMem, "ephemeral-storage": reqEph},
+				"limits":   map[string]string{"cpu": limCPU, "memory": limMem, "ephemeral-storage": limEph},
+			},
+			"volumeMounts": []any{
+				map[string]string{"name": "workspace", "mountPath": "/workspace"},
+				map[string]string{"name": "state", "mountPath": "/state"},
+				map[string]string{"name": "scratch", "mountPath": "/tmp"},
+			},
+		}},
+		"volumes": []any{
+			map[string]any{"name": "workspace", "persistentVolumeClaim": map[string]string{"claimName": name + "-workspace"}},
+			map[string]any{"name": "state", "persistentVolumeClaim": map[string]string{"claimName": name + "-state"}},
+			map[string]any{"name": "scratch", "ephemeral": map[string]any{"volumeClaimTemplate": map[string]any{"spec": map[string]any{
+				"storageClassName": b.config.ScratchStorageClass,
+				"accessModes":      []string{"ReadWriteOnce"},
+				"resources":        map[string]any{"requests": map[string]string{"storage": b.scratchSize()}},
+			}}}},
+		},
+	}
 	return pod
 }
 func (b *Bundle) allocate(ctx context.Context, i sessions.ResumeIntent) error {
@@ -176,15 +220,16 @@ func (b *Bundle) allocate(ctx context.Context, i sessions.ResumeIntent) error {
 	meta := func(n string) map[string]any {
 		return map[string]any{"name": n, "namespace": b.config.Namespace, "annotations": map[string]string{"thinkpixel.io/resume-intent": i.Digest()}}
 	}
+	workSize := resource.NewQuantity(b.profile.Storage.WorkspaceBytes, resource.BinarySI).String()
 	for _, suffix := range []string{"workspace", "state"} {
 		size := "256Mi"
 		if b.config.Handoff {
-			size = "1Gi"
+			size = workSize
 			if suffix == "state" {
 				size = "16Mi"
 			}
 		}
-		v := map[string]any{"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": meta(name + "-" + suffix), "spec": map[string]any{"storageClassName": "local-path", "accessModes": []string{"ReadWriteOnce"}, "resources": map[string]any{"requests": map[string]string{"storage": size}}}}
+		v := map[string]any{"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": meta(name + "-" + suffix), "spec": map[string]any{"storageClassName": b.config.StorageClass, "accessModes": []string{"ReadWriteOnce"}, "resources": map[string]any{"requests": map[string]string{"storage": size}}}}
 		if err := b.ensure(ctx, "pvc", v, i); err != nil {
 			return err
 		}
@@ -292,7 +337,8 @@ func (b *Bundle) scratch(ctx context.Context, i sessions.ResumeIntent, podUID st
 	}
 	capacity, _ := status["capacity"].(map[string]any)
 	name, _ := spec["volumeName"].(string)
-	if !owned || uid(claim) == "" || name == "" || status["phase"] != "Bound" || spec["storageClassName"] != "ar-bounded-scratch-v1" || capacity["storage"] != "32Mi" {
+	wantSize := b.scratchSize()
+	if !owned || uid(claim) == "" || name == "" || status["phase"] != "Bound" || spec["storageClassName"] != b.config.ScratchStorageClass || capacity["storage"] != wantSize {
 		return "", "", workspace.ErrIntegrity
 	}
 	pv, err := b.get(ctx, "pv", name)
@@ -304,17 +350,13 @@ func (b *Bundle) scratch(ctx context.Context, i sessions.ResumeIntent, podUID st
 	size, _ := ps["capacity"].(map[string]any)
 	local, _ := ps["local"].(map[string]any)
 	path, _ := local["path"].(string)
-	root := b.config.ScratchRoot
-	if root == "" {
-		root = "/mnt/ssd/thinkpixelar-scratch"
-	}
-	if uid(pv) == "" || ref["uid"] != uid(claim) || size["storage"] != "32Mi" || ps["storageClassName"] != "ar-bounded-scratch-v1" || filepath.Dir(path) != root || !strings.HasPrefix(filepath.Base(path), "ar-scratch-") || filepath.Clean(path) != path {
+	if uid(pv) == "" || ref["uid"] != uid(claim) || size["storage"] != wantSize || ps["storageClassName"] != b.config.ScratchStorageClass || filepath.Dir(path) != b.config.ScratchRoot || !strings.HasPrefix(filepath.Base(path), "ar-scratch-") || filepath.Clean(path) != path {
 		return "", "", workspace.ErrIntegrity
 	}
 	// Inspect the actual host filesystem, independently of the guest and its
 	// claim size. The operator-prepared class uses fresh bounded ext4 filesystems.
-	script := []byte("import json,os,subprocess,sys\np=sys.argv[1]\nf=json.loads(subprocess.check_output(['findmnt','-J','-T',p]))['filesystems'][0]\ns=os.statvfs(p)\nassert f['target']==p and f['fstype']=='ext4' and 16777216<=s.f_blocks*s.f_frsize<=33554432\nprint('bounded')\n")
-	out, err := remote(ctx, "pi@10.10.10.12", script, "sudo", "python3", "-", path)
+	script := []byte(fmt.Sprintf("import json,os,subprocess,sys\np=sys.argv[1]\nf=json.loads(subprocess.check_output(['findmnt','-J','-T',p]))['filesystems'][0]\ns=os.statvfs(p)\nassert f['target']==p and f['fstype']=='ext4' and %d<=s.f_blocks*s.f_frsize<=%d\nprint('bounded')\n", b.config.ScratchBytes/2, b.config.ScratchBytes))
+	out, err := remote(ctx, b.config.WorkerSSH, b.config.SSHIdentityFile, script, "sudo", "python3", "-", path)
 	if err != nil || strings.TrimSpace(string(out)) != "bounded" {
 		return "", "", workspace.ErrIntegrity
 	}
@@ -325,7 +367,7 @@ func (b *Bundle) hostProof(ctx context.Context, i sessions.ResumeIntent, c compu
 	if err != nil || sandbox.Digest(script) != b.config.ProofScriptDigest {
 		return workspace.ErrIntegrity
 	}
-	raw, err := remote(ctx, "pi@10.10.10.12", script, "sudo", "python3", "-", "--name", candidateName(i), "--namespace", b.config.Namespace, "--uid", c.Pod, "--handler", "kata-qemu-runtime-rs-ar331-bounded")
+	raw, err := remote(ctx, b.config.WorkerSSH, b.config.SSHIdentityFile, script, "sudo", "python3", "-", "--name", candidateName(i), "--namespace", b.config.Namespace, "--uid", c.Pod, "--handler", b.config.RuntimeHandler)
 	if err != nil {
 		return err
 	}
@@ -334,13 +376,13 @@ func (b *Bundle) hostProof(ctx context.Context, i sessions.ResumeIntent, c compu
 		Pod     string `json:"pod_uid"`
 		Handler string `json:"handler"`
 	}
-	if json.Unmarshal(raw, &proof) != nil || !proof.KVM || proof.Pod != c.Pod || proof.Handler != "kata-qemu-runtime-rs-ar331-bounded" {
+	if json.Unmarshal(raw, &proof) != nil || !proof.KVM || proof.Pod != c.Pod || proof.Handler != b.config.RuntimeHandler {
 		return workspace.ErrIntegrity
 	}
 	return nil
 }
-func probeConfig(i sessions.ResumeIntent) agentd.Config {
-	digest := "sha256:" + codex.LinuxARM64SHA256
+func (b *Bundle) probeConfig(i sessions.ResumeIntent) agentd.Config {
+	digest := "sha256:" + b.adapterBuild
 	return agentd.Config{Version: 1, Endpoint: "https://resume.invalid", ServerName: "resume.invalid", Binding: &agentdv1.Binding{TenantId: string(i.Request.Caller.TenantID), SessionId: string(i.Request.SessionID), ExecutionId: string(i.BootstrapID), AttemptId: string(i.BootstrapID), SandboxBindingId: string(i.SandboxID), SessionGeneration: max(1, uint64(i.ExecutionGeneration))}, BuildDigest: digest, AdapterKind: codex.Kind, AdapterDigest: digest, Protocol: &agentdv1.VersionRange{Major: 1}, Capabilities: []string{"envelope.v1", control.ThreadCapability}, RequiredCapabilities: []string{"envelope.v1", control.ThreadCapability}, Limits: &agentdv1.Limits{FrameBytes: 1048576, CommandBytes: 262144, EventBytes: 262144, DiagnosticBytes: 16384, MutatingInflight: 1, ReadonlyInflight: 32, BufferedEvents: 256, BufferedBytes: 16777216, HeartbeatIntervalMs: 10000, LivenessWindowMs: 30000}, Harness: agentd.HarnessConfig{Argv: codex.Command(), WorkingDirectory: "/workspace", StartTimeoutMS: 10000, StopGraceMS: 5000, KillWaitMS: 1000}}
 }
 func (b *Bundle) probe(ctx context.Context, i sessions.ResumeIntent) (agentd.ResumeProof, error) {
@@ -357,7 +399,7 @@ func (b *Bundle) probe(ctx context.Context, i sessions.ResumeIntent) (agentd.Res
 	if err != nil {
 		return proof, err
 	}
-	in := agentd.ResumeProbe{Config: probeConfig(i), Workspace: work, Rollout: rollout, Metadata: metadata}
+	in := agentd.ResumeProbe{Config: b.probeConfig(i), Workspace: work, Rollout: rollout, Metadata: metadata}
 	raw, _ := json.Marshal(in)
 	out, err := b.command(ctx, raw, "exec", "-i", candidateName(i), "--", "/usr/local/bin/thinkpixel-resume-probe")
 	if err != nil {
