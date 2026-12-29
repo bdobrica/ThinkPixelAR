@@ -150,7 +150,9 @@ func (w *Worker) post(ctx context.Context, run primitives.ID, action, key string
 	if !validID(run) || !replayKey.MatchString(key) {
 		return authority.ErrDenied
 	}
-	for range 2 {
+	// A committed mutation may lose its response. Reuse its proof and key
+	// while the caller's confirmed lease still permits a retry.
+	for range 3 {
 		err := w.postOnce(ctx, run, action, key, body, result)
 		if err != authority.ErrUnavailable || ctx.Err() != nil {
 			return err

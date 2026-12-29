@@ -25,7 +25,7 @@ func TestWorkerReplaysSameProofAfterTransientResponse(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		if calls.Add(1) == 1 {
+		if calls.Add(1) <= 2 {
 			w.WriteHeader(http.StatusBadGateway)
 			return
 		}
@@ -37,7 +37,7 @@ func TestWorkerReplaysSameProofAfterTransientResponse(t *testing.T) {
 	t.Cleanup(server.Close)
 	worker := &Worker{base: server.URL, workerID: lease.WorkerID, client: server.Client()}
 	start, err := worker.Start(t.Context(), lease, key)
-	if err != nil || start.State != "RUNNING" || calls.Load() != 2 {
-		t.Fatalf("expected the established START result after one same-key retry, got %v (%d calls)", err, calls.Load())
+	if err != nil || start.State != "RUNNING" || calls.Load() != 3 {
+		t.Fatalf("expected the established START result after two same-key retries, got %v (%d calls)", err, calls.Load())
 	}
 }
