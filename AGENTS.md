@@ -56,7 +56,30 @@ It does **not** silently override:
 
 If an accepted decision blocks the current objective and is no longer appropriate, do not work around it implicitly. Make the smallest explicit change necessary, including superseding an ADR when required.
 
-## Demo-first engineering
+## One execution path
+
+Every capability MUST use the same application execution path in production,
+release candidates, demos, tests, and local development. Use the same supported
+entry points, runtime implementation, contracts, and enforcement boundaries.
+
+* Treat a demo as a temporary external fixture for qualifying the release or
+  release candidate. Supply inputs, test data, dependency endpoints, credentials,
+  and policy through supported configuration and APIs. Keep fixture setup,
+  orchestration, and cleanup outside the application artifact.
+* Keep demo- and test-only commands, flags, config types, environment variables,
+  runtime branches, and build tags out of the application. Exercise the same
+  application implementation in local and unpublished builds too. A separate
+  binary or image built for a fixture cannot qualify a release. Test doubles
+  may replace dependencies at existing interfaces while exercising the same
+  application code and behavior.
+* Accommodate supported deployment constraints, including slow storage and
+  limited compute, through documented runtime settings. Make operational
+  timeouts and resource limits adjustable without rebuilding binaries or images.
+  Use measured environment behavior to size nested deadlines. Give outer
+  stages enough time to receive inner results while preserving authorization,
+  expiry, cancellation, and other safety bounds.
+
+## End-to-end engineering
 
 Prefer a working vertical slice with documented limitations over locally complete infrastructure that does not advance an observable capability.
 
@@ -164,7 +187,14 @@ Report unrelated failures rather than silently expanding scope.
 
 Never claim a test, deployment, migration, generator, live-provider check, or demo was run when it was not.
 
-For work on the active demo path, a reproducible end-to-end execution is especially valuable evidence.
+For a change that affects a user workflow or integration, run the representative
+workflow through its normal entry points and verify the result the user
+actually receives. For demo or release qualification, use the actual release
+or candidate artifacts and the real integrations included in the claim.
+Record the artifact identities, relevant environment settings, terminal result,
+and any required external effects. Automated checks support this evidence.
+If the workflow fails or cannot be exercised, record the failing or unverified
+step and keep qualification open.
 
 ## Documentation hygiene
 
