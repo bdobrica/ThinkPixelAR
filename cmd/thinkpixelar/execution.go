@@ -110,8 +110,10 @@ func (w *runtimeWorker) runExecution(ctx context.Context, h *agentdhost.Host) {
 		cancelTurn(nil)
 		if err = governed.finish(final, result.Completed && result.Stopped && turnErr == nil); err != nil {
 			w.logger.Warn("governed terminal report pending", "execution_id", turn.Scope.ExecutionID, "turn_reason", result.Reason, "authority_error", authorityErr, "report_error", err)
+			if result.Completed || result.Reason == "" {
+				result.Reason = "GOVERNED_RUN_TERMINAL_UNCONFIRMED"
+			}
 			result.Completed = false
-			result.Reason = "GOVERNED_RUN_TERMINAL_UNCONFIRMED"
 		}
 	} else if w.authority != nil && w.authority.Cancel(final, authority.Caller{TenantID: grant.TenantID, PrincipalDigest: grant.PrincipalDigest}, grant) != nil {
 		result.Completed = false
