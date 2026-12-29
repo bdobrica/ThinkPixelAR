@@ -182,7 +182,9 @@ Credential-bearing START commands use negotiated payload schemas. The
 Budgeted executions require a controller and guest that accept the budgeted
 key format.
 `execution-mcp-key.v1` additionally carries a separate MCP bearer. Its payload
-concatenates the 35-byte model key and 43-byte base64url MCP bearer. The START
+concatenates the 35-byte ordinary or 42-byte budgeted model key and the 43-byte
+base64url MCP bearer. Both peers must support the budgeted format before
+dispatching a budgeted tool-enabled Execution. The START
 digest covers the payload schema, configuration digest, handle and both
 credential values. Both peers must require the MCP capability when the
 protected configuration selects an MCP endpoint.

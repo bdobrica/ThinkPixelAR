@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/bdobrica/ThinkPixelAR/internal/adapters/harness/codex"
+	"github.com/bdobrica/ThinkPixelAR/internal/adapters/postgres"
 	agentdhost "github.com/bdobrica/ThinkPixelAR/internal/adapters/sandboxtransport/host"
 	"github.com/bdobrica/ThinkPixelAR/internal/app/agentd"
 	executions "github.com/bdobrica/ThinkPixelAR/internal/app/execution"
@@ -100,14 +101,17 @@ func (w *runtimeWorker) runExecution(ctx context.Context, h *agentdhost.Host) {
 			result.Reason = "GOVERNED_RUN_PREPARATION_FAILED"
 		}
 	}
+	if maxModelCostMicros != nil && governed.owner.config.ToolCalls > 0 {
+		checkpoint = false
+	}
 	if turnErr == nil {
 		result, turnErr = h.RunTurn(turnCtx, turn, w.storage.ConfigurationDigest, checkpoint, restore, mcpToken, maxModelCostMicros, beforeStart,
 			func(ctx context.Context, kind runtimeevent.Type, payload []byte) error {
-				if kind == "execution.started" && maxModelCostMicros != nil && governed.owner.config.ToolCalls == 0 &&
+				if kind == "execution.started" && maxModelCostMicros != nil &&
 					turn.Scope.Generation == 1 && turn.ArtifactDigest != "" {
 					payload, _ = json.Marshal(map[string]any{
 						"initial_workspace_artifact_digest": turn.ArtifactDigest,
-						"tool_calls_limit":                  0,
+						"tool_calls_limit":                  governed.owner.config.ToolCalls,
 					})
 				}
 				return w.store.RecordTurnEvent(ctx, turn.Scope, kind, payload, time.Now().UTC())
@@ -131,7 +135,8 @@ func (w *runtimeWorker) runExecution(ctx context.Context, h *agentdhost.Host) {
 		result.Reason = "LOCAL_GRANT_RETIREMENT_UNCONFIRMED"
 	}
 	keepForSuspend := checkpoint && result.Export != nil && result.Completed && turnErr == nil
-	if err = w.store.FinishExecutionMaterialization(final, turn, result.Completed && turnErr == nil, result.Stopped, keepForSuspend, result.Reason, result.Usage, result.ModelCostNanoUSD, time.Now().UTC()); err != nil {
+	if err = w.store.FinishExecutionMaterialization(final, turn, result.Completed && turnErr == nil, result.Stopped, keepForSuspend, result.Reason, postgres.ExecutionMeasurements{Usage: result.Usage, ModelCostNanoUSD: result.ModelCostNanoUSD,
+		ToolCalls: result.ToolCalls, WorkspaceDigest: result.WorkspaceDigest}, time.Now().UTC()); err != nil {
 		w.logger.Warn("runtime Execution result commit pending", "execution_id", i.ExecutionID)
 	} else if keepForSuspend {
 		archiveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), w.settings.CheckpointTimeout.Duration())

@@ -96,6 +96,11 @@ func TestMCPStartBindsBothCredentials(t *testing.T) {
 	if Command(f, "configured") != nil {
 		t.Fatal("negotiated START rejected")
 	}
+	f.GetCommand().Payload = []byte("sk-budget-0123456789abcdef0123456789abcdef" + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	f.RequestDigest = MCPStartDigest("configured", f.HarnessHandle, f.GetCommand().Payload)
+	if err := Command(f, "configured"); err != nil {
+		t.Fatal("budgeted MCP START rejected:", err)
+	}
 	f.GetCommand().Payload[len(f.GetCommand().Payload)-1] = 'b'
 	if Command(f, "configured") == nil {
 		t.Fatal("START accepted substituted MCP credential")

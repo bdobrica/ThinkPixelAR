@@ -6,6 +6,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"regexp"
 	"time"
 
 	"github.com/bdobrica/ThinkPixelAR/internal/primitives"
@@ -17,6 +18,8 @@ type BudgetRoute struct {
 	ProviderID      string `json:"provider_id"`
 	ModelID         string `json:"model_id"`
 	MaxOutputTokens int    `json:"max_output_tokens"`
+	ToolNamespace   string `json:"tool_namespace,omitempty"`
+	ToolName        string `json:"tool_name,omitempty"`
 }
 
 type budgetPolicy struct {
@@ -29,8 +32,12 @@ type budgetPolicy struct {
 
 const maxBudgetNanoUSD uint64 = 9_007_199_254_740_991
 
+var budgetToolName = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
+
 func (b BudgetRoute) Valid() bool {
-	return keyID.MatchString(b.ProviderID) && keyID.MatchString(b.ModelID) && b.MaxOutputTokens > 0 && b.MaxOutputTokens <= math.MaxInt32
+	return keyID.MatchString(b.ProviderID) && keyID.MatchString(b.ModelID) && b.MaxOutputTokens > 0 && b.MaxOutputTokens <= math.MaxInt32 &&
+		(b.ToolName == "" && b.ToolNamespace == "" ||
+			budgetToolName.MatchString(b.ToolName) && (b.ToolNamespace == "" || budgetToolName.MatchString(b.ToolNamespace)))
 }
 
 // SupportsBudgetMicros checks that the grant fits the gateway wire contract.
@@ -42,7 +49,11 @@ func (k *Keys) MintBudgeted(ctx context.Context, tenant, execution primitives.ID
 	if !route.Valid() || !SupportsBudgetMicros(micros) {
 		return Key{}, ErrKeys
 	}
-	policy := budgetPolicy{SchemaVersion: "1.0.0", BudgetRoute: route, DisableTools: true, ProviderModel: k.model, LimitNanoUSD: micros * 1000}
+	version := "1.0.0"
+	if route.ToolName != "" {
+		version = "1.1.0"
+	}
+	policy := budgetPolicy{SchemaVersion: version, BudgetRoute: route, DisableTools: route.ToolName == "", ProviderModel: k.model, LimitNanoUSD: micros * 1000}
 	return k.mint(ctx, tenant, execution, deadline, &policy)
 }
 

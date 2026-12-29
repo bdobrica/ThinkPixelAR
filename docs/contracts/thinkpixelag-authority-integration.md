@@ -233,3 +233,39 @@ Adapters may query `GET /v1/executions/{execution_id}?include=compute_release`.
 The authenticated response includes `compute_release_confirmed`. A true value
 requires a terminal Execution and an exact confirmed release for every recorded
 Sandbox binding. Workspaces remain independently owned by their Sessions.
+
+## Budgeted execution with one governed tool call
+
+A governed worker configured with one tool call accepts an AG grant with
+`max_tool_calls: 1` and an exact USD budget resource, using the same authenticated
+Session and Execution APIs. Qualify an artifact-backed first-generation
+Workspace with one approved regular file. It must remain a single-file
+Workspace through the observation boundary.
+
+Configure the pinned `Execution.BudgetRoute` with `tool_name` and, for a Responses
+namespace tool, `tool_namespace`. Use the exact client function exposed by the
+qualified ThinkPixelTG MCP bridge. LLMGW must echo the model and tool policy
+before AR starts the harness. Configure `Execution.MCPEndpoint` to a qualified
+per-Run gateway reachable from AR and the sandbox, with TLS trust in
+`Execution.ModelCAFile` or the deployment trust store. The standard credential
+provisioner must bind that exact Run to the gateway with
+`access.bounded_tool_budget`. The bridge credential is the only tool capability
+made available to the guest. The deployment's existing network policy must
+restrict its egress to the configured endpoints.
+
+Before acquiring compute, AR authenticates to TG's
+`GET /mcp/tool-budget/v1` with the Run-bound MCP bearer and verifies the open,
+one-slot receipt for the exact Run and deadline. TG enforces the reserved
+logical invocation identity before calling its canonical tool service, which
+still authorizes the operation with AG. On shutdown AR closes the slot with
+`POST /mcp/tool-budget/v1` and reads the durable consumption count. An unconfirmed
+receipt prevents confirmed completion. AR also retires the bounded model key
+and collects its measured model cost.
+
+The fenced `execution.started` event carries the verified initializer digest and
+effective tool-call ceiling. Terminal events include `tool_calls` when TG
+confirms usage. A successful observed turn also includes
+`final_workspace_artifact_digest`, computed from the checked post-STOP Workspace
+export. Only the digest enters the runtime event. This observation does not
+publish a checkpoint or replace the Session's Workspace. Callers must still
+verify compute release using the Execution status API.

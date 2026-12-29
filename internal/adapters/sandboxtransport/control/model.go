@@ -11,10 +11,10 @@ import (
 const ModelCapability = "execution-model-key.v1"
 
 // MCPCapability carries the model key followed by a separate MCP bearer token.
-// Both credentials have fixed lengths and the payload stays on the START frame.
+// The 43-byte bearer suffix leaves the complete model key before it.
 const MCPCapability = "execution-mcp-key.v1"
 
-const modelKeyBytes = len("sk-") + 32
+const mcpTokenBytes = 43
 
 var (
 	modelKey = regexp.MustCompile(`^sk-(budget-)?[a-f0-9]{32}$`)
@@ -25,10 +25,11 @@ func ValidModelKey(raw []byte) bool { return modelKey.Match(raw) }
 func ValidMCPToken(raw []byte) bool { return mcpToken.Match(raw) }
 
 func SplitMCPStart(raw []byte) (model, tool []byte, ok bool) {
-	if len(raw) != modelKeyBytes+43 {
+	if len(raw) <= mcpTokenBytes {
 		return nil, nil, false
 	}
-	model, tool = raw[:modelKeyBytes], raw[modelKeyBytes:]
+	split := len(raw) - mcpTokenBytes
+	model, tool = raw[:split], raw[split:]
 	return model, tool, ValidModelKey(model) && ValidMCPToken(tool)
 }
 

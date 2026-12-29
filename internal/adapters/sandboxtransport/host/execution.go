@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -78,6 +79,7 @@ type liveTurn struct {
 	usage          json.RawMessage
 	export         *control.CheckpointExport
 	artifactDigest string
+	boundedTools   bool
 	threadID       string
 	start          func(context.Context) error
 }
@@ -87,6 +89,8 @@ type TurnResult struct {
 	Reason             string
 	Usage              *json.RawMessage
 	ModelCostNanoUSD   *uint64
+	ToolCalls          *uint64
+	WorkspaceDigest    string
 	Export             *control.CheckpointExport
 }
 
@@ -117,7 +121,7 @@ func (l *executionRuntime) observeExport(ctx context.Context, f *agentdv1.Envelo
 	defer l.mu.Unlock()
 	t := l.active[primitives.ID(f.Binding.SandboxBindingId)]
 	if t == nil || t.binding.TenantID != primitives.ID(f.Binding.TenantId) || !t.ended || t.export != nil ||
-		t.artifactDigest != sandbox.Digest(export.Workspace) || t.threadID != export.Codex.ThreadID {
+		(!t.boundedTools && t.artifactDigest != sandbox.Digest(export.Workspace)) || t.threadID != export.Codex.ThreadID {
 		return ErrHost
 	}
 	start := t.binding.Commands[0]
@@ -306,6 +310,39 @@ func (h *Host) RunTurn(ctx context.Context, w postgres.ExecutionMaterialization,
 	deadline = deadline.UTC().Truncate(time.Second)
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
+	boundedTools := maxModelCostMicros != nil && len(mcpToken) != 0
+	if maxModelCostMicros != nil && (l.config.BudgetRoute == nil || (l.config.BudgetRoute.ToolName != "") != boundedTools) {
+		return result, ErrHost
+	}
+	if boundedTools {
+		if export || w.Scope.Generation != 1 || w.ArtifactDigest == "" {
+			return result, ErrHost
+		}
+		budget, err := newRunToolBudget(l.config.MCPEndpoint, l.modelCA, w.Grant.External.RunID, w.Grant.ExpiresAt, mcpToken)
+		if err != nil {
+			return result, err
+		}
+		check, stop := context.WithTimeout(ctx, l.settings.MCPRequestTimeout.Duration())
+		_, err = budget.read(check, http.MethodGet)
+		stop()
+		if err != nil {
+			result.Reason = "TOOL_BUDGET_UNAVAILABLE"
+			return result, err
+		}
+		defer func() {
+			retire, stop := context.WithTimeout(context.WithoutCancel(ctx), l.settings.FinalizeTimeout.Duration())
+			defer stop()
+			calls, retireErr := budget.read(retire, http.MethodPost)
+			if retireErr != nil {
+				result.Completed = false
+				result.Reason = "TOOL_BUDGET_MEASUREMENT_UNCONFIRMED"
+				err = retireErr
+				return
+			}
+			result.ToolCalls = calls
+		}()
+		export = true
+	}
 	template, err := agentsandbox.NewCodingTemplate(w.Grant.Runtime.RuntimeProfileSnapshot, l.config.Template,
 		func(_ runtimeprofile.Profile, _ agentsandbox.CodingTemplateConfig) error {
 			actual, err := l.provider.Capabilities(ctx)
@@ -468,7 +505,7 @@ func (h *Host) RunTurn(ctx context.Context, w postgres.ExecutionMaterialization,
 		{Kind: agentdv1.Command_EXECUTE, OperationID: string(execute), ConfigurationDigest: cfgDigest, HarnessHandle: handle, Deadline: deadline, Payload: payload},
 		{Kind: agentdv1.Command_STOP, OperationID: string(stop), ConfigurationDigest: cfgDigest, HarnessHandle: handle, Deadline: deadline, WaitForTurn: true},
 	}
-	t := &liveTurn{record: record, tail: map[primitives.ID]string{}, terminal: make(chan TurnResult, 1), artifactDigest: w.ArtifactDigest, start: beforeStart}
+	t := &liveTurn{record: record, tail: map[primitives.ID]string{}, terminal: make(chan TurnResult, 1), artifactDigest: w.ArtifactDigest, boundedTools: boundedTools, start: beforeStart}
 	defer func() {
 		l.mu.Lock()
 		delete(l.active, scope.SandboxID)
@@ -522,6 +559,12 @@ func (h *Host) RunTurn(ctx context.Context, w postgres.ExecutionMaterialization,
 					result.Completed = false
 					result.Reason = "CHECKPOINT_EXPORT_UNCONFIRMED"
 					return result, ErrHost
+				}
+				if boundedTools {
+					result.WorkspaceDigest = sandbox.Digest(result.Export.Workspace)
+					clear(result.Export.Workspace)
+					clear(result.Export.Codex.Rollout)
+					result.Export = nil
 				}
 				return result, nil
 			}

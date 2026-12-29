@@ -183,7 +183,7 @@ func (g *governedAuthority) executionLimits(envelope thinkpixelag.Envelope) (*ui
 		return nil, *constraints.Tools > 0 && len(envelope.Resources) == 1 && envelope.Resources[0] == tools
 	}
 	budget := thinkpixelag.Resource{Name: "budget_usd_microunits", Unit: "budget_usd_microunits", Granted: strconv.FormatUint(*constraints.ModelBudget, 10)}
-	return constraints.ModelBudget, *constraints.Tools == 0 && llmgw.SupportsBudgetMicros(*constraints.ModelBudget) && len(envelope.Resources) == 2 &&
+	return constraints.ModelBudget, *constraints.Tools <= 1 && llmgw.SupportsBudgetMicros(*constraints.ModelBudget) && len(envelope.Resources) == 2 &&
 		slices.Contains(envelope.Resources, tools) && slices.Contains(envelope.Resources, budget)
 }
 
