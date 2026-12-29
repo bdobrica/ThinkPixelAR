@@ -59,8 +59,12 @@ python3 scripts/demo-local.py --token-file /protected/ar-local.token \
 
 The CLI shows the Session and Execution IDs, approved assistant text, outcome,
 and usage. When checkpointing is enabled, the worker reaps the child, revokes
-its model key, saves the bounded export, signs its manifest, and suspends the
-Session. Check the original Sandbox and Pod are absent before resuming.
+its model key, and verifies the bounded export before signing the manifest and
+suspending the Session. The demo mounts a writable Workspace. Its export accepts
+exactly one regular file, `context.txt`, and AR verifies its digest against the
+approved input at checkpoint time. A changed file or an unexpected Workspace
+entry prevents checkpoint publication. Check the original Sandbox and Pod are
+absent before resuming.
 
 For the offline restore probe, use a temporary deny-all policy in the
 dedicated sandbox namespace during the maintenance window. Keep the approved

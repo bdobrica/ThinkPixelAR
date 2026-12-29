@@ -8,6 +8,14 @@ Status: Normative Phase 0 contract.
 
 The port does not execute work, select physical Sandboxes, store provider credentials, authorize enterprise tool side effects, or replace Session/Attempt fencing. A valid grant is necessary but never sufficient for an Attempt-originated mutation.
 
+ThinkPixelAG decides what a governed Run may do. In standalone deployments,
+LocalAuthority admits Executions under trusted operator policy. AR applies the
+admitted runtime constraints through its runtime mapping and preserves authorized
+Workspace changes and harness state across Sandbox replacement. If an Execution
+requires read-only Workspace access, AR can run it only with a qualified mapping
+that enforces that restriction. ThinkPixelTG enforces authorization for governed
+external tool operations.
+
 ## Domain contract
 
 The following Go-like definitions are normative semantics, not a frozen source-level API:

@@ -1457,11 +1457,12 @@ cases. DEMO-008 replaces it with a live route.
 
 #### Review after sandbox deletion
 
-Use one approved ARM64 Kata profile, the [pinned Codex image](agent-images/codex/README.md), the existing
-bounded export and a read-only review. Show the operator the two answers and the
-identity changes in one terminal. Use this sample task for the first recording.
+Use one approved ARM64 Kata profile, the [pinned Codex image](agent-images/codex/README.md),
+and the [one-file review and bounded export](docs/operations/local-milestone-one.md#run-the-review).
+Show the operator the two answers and the identity changes in one terminal.
+Use this sample task for the first recording.
 
-1. Supply a small, immutable diff in `/workspace/context.txt` through an approved [Workspace source](docs/contracts/workspace-sources.md). Change a free-shipping rule from `total >= 50` to `total > 50`. Ask **“Review the diff in context.txt. Which customers lose free shipping? Give the finding a short name.”**
+1. Supply a small diff in `/workspace/context.txt` through an approved [Workspace source](docs/contracts/workspace-sources.md). Change a free-shipping rule from `total >= 50` to `total > 50`. Ask **“Review the diff in context.txt. Which customers lose free shipping? Give the finding a short name.”**
 2. Stream the answer and show a correlated LLMGW request ID and usage. Let the Execution finish. Quiesce writes, verify the file and allowed Codex state, commit the signed checkpoint, retire the first authority and suspend. Require a safe release decision before deleting compute.
 3. Confirm that the old Sandbox and Pod are gone. Restore onto new compute from the committed export. Check the original file digest and exact thread. The readiness probe must make no model call. Admit a fresh Execution only after restoration succeeds.
 4. Ask **“Using the name you gave that finding, what regression test would catch it?”** Supply neither the original answer nor the threshold in that follow-up. Expect a test where an order of exactly 50 still qualifies for free shipping. Repeat with a different threshold in a separate Session.

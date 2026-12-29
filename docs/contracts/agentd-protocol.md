@@ -206,9 +206,14 @@ Dispatch requires a persisted HarnessBinding for the current Execution/Attempt,
 its acknowledged START, live authority and current transport epoch. The existing
 durable claim commits before Send; ambiguous claims cannot be resent. Agentd
 reserves the operation before sending `turn/start` on the current thread. It maps
-text to one Codex text item, preserves the configured cwd and explicitly retains
-`approvalPolicy: never` and a read-only, no-network sandbox policy. The driver
-accepts only the matching bounded response with an in-progress vendor turn ID.
+text to one Codex text item, preserves the configured cwd and sets
+`approvalPolicy: never`. The current driver sets `externalSandbox` with
+`networkAccess: restricted` on `turn/start` to delegate sandboxing to the
+qualified Kata environment. The `networkAccess` value describes the external
+restrictions to Codex. AR verifies Workspace access and
+[network enforcement](network-profiles.md#enforcement) against the admitted
+Runtime Profile. See [RunAuthority](run-authority.md) for the ownership boundary.
+The driver accepts only the matching bounded response with an in-progress vendor turn ID.
 It keeps that ID private for subsequent adapter work. Same-operation replay
 returns the cached result; changed input or a second operation cannot start a
 second turn. Failures/cancellation close the protocol and stop the child.
