@@ -50,7 +50,9 @@ func NewKeys(base, model, token string) (*Keys, error) {
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
-	return &Keys{base, model, token, &http.Client{Transport: transport, Timeout: 10 * time.Second,
+	// Allow time for the gateway to acknowledge a durable key creation.
+	// Mint is still single-attempt, and the caller can shorten this budget.
+	return &Keys{base, model, token, &http.Client{Transport: transport, Timeout: 25 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
 
@@ -115,6 +117,8 @@ func (k *Keys) Revoke(ctx context.Context, id string) error {
 	if !keyID.MatchString(id) {
 		return ErrKeys
 	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
 	res, err := k.call(ctx, http.MethodDelete, "/admin/keys/"+id, nil)
 	if err != nil {
 		return err

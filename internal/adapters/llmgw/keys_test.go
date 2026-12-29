@@ -2,15 +2,78 @@ package llmgw
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/bdobrica/ThinkPixelAR/internal/primitives"
 )
+
+type keyRoundTrip func(*http.Request) (*http.Response, error)
+
+func (f keyRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestMintWaitsForAcknowledgementWithoutRetry(t *testing.T) {
+	for _, callerBound := range []bool{false, true} {
+		name := "accepts slow reply"
+		if callerBound {
+			name = "caller deadline still bounds mint"
+		}
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				keys, err := NewKeys("http://127.0.0.1:8080", "gpt-6-luna", "fixture-operator-token")
+				if err != nil {
+					t.Fatal(err)
+				}
+				now := time.Now()
+				id, err := primitives.NewID(now)
+				if err != nil {
+					t.Fatal(err)
+				}
+				expires := now.Add(time.Minute).UTC().Truncate(time.Second)
+				calls := 0
+				keys.client.Transport = keyRoundTrip(func(r *http.Request) (*http.Response, error) {
+					calls++
+					timer := time.NewTimer(11 * time.Second)
+					defer timer.Stop()
+					select {
+					case <-r.Context().Done():
+						return nil, r.Context().Err()
+					case <-timer.C:
+					}
+					raw, _ := json.Marshal(map[string]any{
+						"id": string(id), "key": "fixture-execution-key", "enabled": true,
+						"allowed_models": []string{"gpt-6-luna"}, "expires_at": expires,
+					})
+					return &http.Response{StatusCode: http.StatusCreated, Body: io.NopCloser(strings.NewReader(string(raw)))}, nil
+				})
+				ctx := t.Context()
+				if callerBound {
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithTimeout(ctx, 5*time.Second)
+					defer cancel()
+				}
+				key, err := keys.Mint(ctx, id, id, expires)
+				if calls != 1 {
+					t.Fatalf("mint sent %d requests", calls)
+				}
+				if callerBound {
+					if !errors.Is(err, ErrKeys) || key.ID != "" {
+						t.Fatalf("mint passed its caller deadline: %v", err)
+					}
+				} else if err != nil || key.ID != string(id) {
+					t.Fatalf("slow acknowledgement failed: %v", err)
+				}
+			})
+		})
+	}
+}
 
 func TestLiveExecutionKey(t *testing.T) {
 	base := os.Getenv("THINKPIXELAR_TEST_LLMGW_ADMIN_URL")
