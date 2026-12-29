@@ -43,6 +43,7 @@ import (
 type DemoConfig struct {
 	Endpoint, ServerCA, AgentdBuildDigest                              string
 	ModelEndpoint, ModelCAFile, GatewayAdminURL, GatewayAdminTokenFile string
+	MCPEndpoint                                                        string
 	Template                                                           agentsandbox.CodingTemplateConfig
 	NetworkPolicy                                                      *networking.NetworkPolicy
 }
@@ -75,6 +76,7 @@ type liveTurn struct {
 	export         *control.DemoExport
 	artifactDigest string
 	threadID       string
+	start          func(context.Context) error
 }
 
 type TurnResult struct {
@@ -114,9 +116,11 @@ func (l *demoLane) observeExport(ctx context.Context, f *agentdv1.Envelope) erro
 		t.artifactDigest != sandbox.Digest(export.Workspace) || t.threadID != export.Codex.ThreadID {
 		return ErrHost
 	}
-	modelKey := t.binding.Commands[0].ModelKey
-	if bytes.Contains(export.Codex.Rollout, modelKey) || bytes.Contains(export.Workspace, modelKey) {
-		return ErrHost
+	start := t.binding.Commands[0]
+	for _, credential := range [][]byte{start.ModelKey, start.MCPToken} {
+		if len(credential) > 0 && (bytes.Contains(export.Codex.Rollout, credential) || bytes.Contains(export.Workspace, credential)) {
+			return ErrHost
+		}
 	}
 	t.export = &export
 	return nil
@@ -202,8 +206,19 @@ func (l *demoLane) plan(id transport.Identity) ([]agentdserver.Command, error) {
 	for i := range plan {
 		plan[i].Payload = bytes.Clone(plan[i].Payload)
 		plan[i].ModelKey = bytes.Clone(plan[i].ModelKey)
+		plan[i].MCPToken = bytes.Clone(plan[i].MCPToken)
 	}
 	return plan, nil
+}
+
+func (l *demoLane) startRun(ctx context.Context, id transport.Identity) error {
+	l.mu.Lock()
+	turn := l.active[id.SandboxID]
+	l.mu.Unlock()
+	if turn == nil || turn.binding.TenantID != id.TenantID || turn.start == nil {
+		return ErrHost
+	}
+	return turn.start(ctx)
 }
 
 func (l *demoLane) observe(ctx context.Context, f *agentdv1.Envelope) error {
@@ -233,15 +248,15 @@ func (l *demoLane) observe(ctx context.Context, f *agentdv1.Envelope) error {
 	case harness.MessageDelta:
 		var delta harness.MessageDeltaPayload
 		_ = json.Unmarshal(event.Payload, &delta)
-		key := t.binding.Commands[0].ModelKey
+		start := t.binding.Commands[0]
 		joined := t.tail[delta.MessageID] + delta.Text
-		if bytes.Contains([]byte(joined), key) {
+		if bytes.Contains([]byte(joined), start.ModelKey) || len(start.MCPToken) > 0 && bytes.Contains([]byte(joined), start.MCPToken) {
 			return ErrHost
 		}
 		if err = t.record(ctx, "assistant.message.delta", event.Payload); err != nil {
 			return err
 		}
-		t.tail[delta.MessageID] = joined[max(0, len(joined)-len(key)+1):]
+		t.tail[delta.MessageID] = joined[max(0, len(joined)-max(len(start.ModelKey), len(start.MCPToken))+1):]
 	case harness.MessageCompleted:
 		if err = t.record(ctx, "assistant.message.completed", event.Payload); err != nil {
 			return err
@@ -265,12 +280,15 @@ func (l *demoLane) observe(ctx context.Context, f *agentdv1.Envelope) error {
 // RunDemoTurn ties one authenticated START and EXECUTE to the reserved Attempt.
 // The return value reports completion only after STOP was acknowledged and the
 // model credential was retired. An uncertain command is never repeated.
-func (h *Host) RunDemoTurn(ctx context.Context, w postgres.DemoExecution, storageDigest string, export bool, restore *agentd.RestorePin, record func(context.Context, runtimeevent.Type, []byte) error) (result TurnResult, err error) {
+func (h *Host) RunDemoTurn(ctx context.Context, w postgres.DemoExecution, storageDigest string, export bool, restore *agentd.RestorePin, mcpToken []byte, beforeStart func(context.Context) error, record func(context.Context, runtimeevent.Type, []byte) error) (result TurnResult, err error) {
 	l := h.demo
 	result.Reason = "DEMO_MATERIALIZATION_FAILED"
 	if l == nil || record == nil || !slices.Contains(l.host.Tenants, w.Scope.TenantID) ||
 		w.Grant.Profile.Network.Profile != "thinkpixel-only" ||
 		!(w.Grant.Generation == 1 && restore == nil || w.Grant.Generation == 2 && restore != nil && w.RestoreCheckpointID != "") {
+		return result, ErrHost
+	}
+	if (l.host.Mode == "thinkpixelag") != (w.Grant.External != nil && beforeStart != nil) || len(mcpToken) != 0 && (l.config.MCPEndpoint == "" || !control.ValidMCPToken(mcpToken)) {
 		return result, ErrHost
 	}
 	// The listener, scoped key, Codex process and Kubernetes shutdown time
@@ -355,6 +373,11 @@ func (h *Host) RunDemoTurn(ctx context.Context, w postgres.DemoExecution, storag
 		Protocol: &agentdv1.VersionRange{Major: protocol.Major, MaximumMinor: protocol.Minor}, Limits: protocol.HardLimits(),
 		Harness:      agentd.HarnessConfig{Argv: codex.Command(), WorkingDirectory: "/workspace", StartTimeoutMS: 18000, StopGraceMS: 1000, KillWaitMS: 1000},
 		Capabilities: caps, RequiredCapabilities: caps}
+	if len(mcpToken) != 0 {
+		c.MCPEndpoint = l.config.MCPEndpoint
+		caps = append(caps, control.MCPCapability)
+		c.Capabilities, c.RequiredCapabilities = caps, caps
+	}
 	if c.Validate() != nil {
 		return result, ErrHost
 	}
@@ -386,10 +409,20 @@ func (h *Host) RunDemoTurn(ctx context.Context, w postgres.DemoExecution, storag
 		return result, err
 	}
 	start, execute, stop := ids[3], ids[4], ids[5]
+	authorityReference := string(w.Grant.ID)
+	if w.Grant.External != nil {
+		authorityReference = string(w.Grant.External.RunID)
+	}
+	startDigest := control.ModelStartDigest(cfgDigest, handle, key.Secret)
+	if len(mcpToken) != 0 {
+		credentials := append(bytes.Clone(key.Secret), mcpToken...)
+		startDigest = control.MCPStartDigest(cfgDigest, handle, credentials)
+		clear(credentials)
+	}
 	snapshot := postgres.AgentdMaterialization{Config: c, Challenge: challenge, GrantDigest: w.GrantDigest,
-		AuthorityReference: string(w.Grant.ID), Revision: l.host.Revision, RequestDigest: r.Operation.Digest, HarnessHandle: handle,
+		AuthorityReference: authorityReference, Revision: l.host.Revision, RequestDigest: r.Operation.Digest, HarnessHandle: handle,
 		HarnessNegotiationDigest: cfgDigest, ExecuteOperationID: string(execute), ExecuteDigest: control.TurnDigest(cfgDigest, handle, payload),
-		ModelStartOperationID: string(start), ModelStartDigest: control.ModelStartDigest(cfgDigest, handle, key.Secret),
+		ModelStartOperationID: string(start), ModelStartDigest: startDigest,
 		Deadline: deadline, BootstrapDeadline: deadline}
 	if export {
 		snapshot.DemoStopOperationID = string(stop)
@@ -398,11 +431,11 @@ func (h *Host) RunDemoTurn(ctx context.Context, w postgres.DemoExecution, storag
 		return result, err
 	}
 	plan := []agentdserver.Command{
-		{Kind: agentdv1.Command_START, OperationID: string(start), ConfigurationDigest: cfgDigest, HarnessHandle: handle, Deadline: deadline, ModelKey: key.Secret},
+		{Kind: agentdv1.Command_START, OperationID: string(start), ConfigurationDigest: cfgDigest, HarnessHandle: handle, Deadline: deadline, ModelKey: key.Secret, MCPToken: mcpToken},
 		{Kind: agentdv1.Command_EXECUTE, OperationID: string(execute), ConfigurationDigest: cfgDigest, HarnessHandle: handle, Deadline: deadline, Payload: payload},
 		{Kind: agentdv1.Command_STOP, OperationID: string(stop), ConfigurationDigest: cfgDigest, HarnessHandle: handle, Deadline: deadline, WaitForTurn: true},
 	}
-	t := &liveTurn{record: record, tail: map[primitives.ID]string{}, terminal: make(chan TurnResult, 1), artifactDigest: w.ArtifactDigest}
+	t := &liveTurn{record: record, tail: map[primitives.ID]string{}, terminal: make(chan TurnResult, 1), artifactDigest: w.ArtifactDigest, start: beforeStart}
 	defer func() {
 		l.mu.Lock()
 		delete(l.active, scope.SandboxID)

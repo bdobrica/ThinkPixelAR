@@ -77,6 +77,9 @@ func (c *child) exportDemoState() ([]byte, error) {
 	if bytes.Contains(content, []byte(c.modelKey)) || bytes.Contains(raw, []byte(c.modelKey)) {
 		return nil, ErrCheckpoint
 	}
+	if c.mcpToken != "" && (bytes.Contains(content, []byte(c.mcpToken)) || bytes.Contains(raw, []byte(c.mcpToken))) {
+		return nil, ErrCheckpoint
+	}
 	state := codex.RestoreState{ThreadID: c.threadID, Protocol: codex.Version, SHA256: strings.TrimPrefix(workspace.EvidenceDigest(raw), "sha256:"), Rollout: raw}
 	if _, err := state.RestorePath(c.owner.config.WorkingDirectory); err != nil {
 		return nil, fmt.Errorf("%w: rollout identity rejected", ErrCheckpoint)

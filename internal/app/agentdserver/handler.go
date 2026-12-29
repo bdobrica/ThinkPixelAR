@@ -27,8 +27,10 @@ type Command struct {
 	Kind                                            agentdv1.Command_Kind
 	Payload                                         []byte // Canonical, bounded execution input; never logged.
 	ModelKey                                        []byte `json:"-"` // START only, authenticated transport; never journaled.
+	MCPToken                                        []byte `json:"-"`
 	WaitForTurn                                     bool   // STOP only, after the approved terminal observation.
 	Deadline                                        time.Time
+	mcpStart                                        []byte
 }
 
 type Handler struct {
@@ -37,6 +39,8 @@ type Handler struct {
 	// Plan returns a copied, bounded operator plan for an already admitted binding.
 	// It is not a grant issuer or a sandbox-supplied command queue.
 	Plan func(context.Context, transport.Peer) ([]Command, error)
+	// BeforeStart ties the first guest launch to current external execution authority.
+	BeforeStart func(context.Context, transport.Peer) error
 	// Observe consumes untrusted hints synchronously with bounded work. It must
 	// never promote process reports to authoritative Attempt/Execution state.
 	Observe func(context.Context, *agentdv1.Envelope) error
@@ -55,12 +59,24 @@ func (h Handler) Serve(ctx context.Context, s *grpctransport.Session) error {
 	// not change the operation after its digest/outcome is checked.
 	owned := make([]Command, len(plan))
 	copy(owned, plan)
+	defer func() {
+		for i := range owned {
+			clear(owned[i].mcpStart)
+		}
+	}()
 	for i := range owned {
 		if len(owned[i].Payload) > control.MaxTurnPayloadBytes || (len(owned[i].ModelKey) != 0 && (owned[i].Kind != agentdv1.Command_START || len(owned[i].Payload) != 0 || !control.ValidModelKey(owned[i].ModelKey))) {
 			return ErrSession
 		}
 		owned[i].Payload = bytes.Clone(owned[i].Payload)
 		owned[i].ModelKey = bytes.Clone(owned[i].ModelKey)
+		if len(owned[i].MCPToken) != 0 {
+			if !control.ValidModelKey(owned[i].ModelKey) || !control.ValidMCPToken(owned[i].MCPToken) {
+				return ErrSession
+			}
+			owned[i].mcpStart = append(bytes.Clone(owned[i].ModelKey), owned[i].MCPToken...)
+			owned[i].MCPToken = nil
+		}
 	}
 	plan = owned
 	defer func() {
@@ -134,7 +150,10 @@ func (h Handler) Serve(ctx context.Context, s *grpctransport.Session) error {
 				digest = control.TurnDigest(c.ConfigurationDigest, c.HarnessHandle, c.Payload)
 				schema = control.TurnCapability
 			}
-			if len(c.ModelKey) != 0 {
+			if len(c.mcpStart) != 0 {
+				schema, payload = control.MCPCapability, c.mcpStart
+				digest = control.MCPStartDigest(c.ConfigurationDigest, c.HarnessHandle, payload)
+			} else if len(c.ModelKey) != 0 {
 				digest = control.ModelStartDigest(c.ConfigurationDigest, c.HarnessHandle, c.ModelKey)
 				schema, payload = control.ModelCapability, c.ModelKey
 			}
@@ -147,6 +166,9 @@ func (h Handler) Serve(ctx context.Context, s *grpctransport.Session) error {
 				continue
 			}
 			if !errors.Is(readErr, transport.ErrCommandNotFound) {
+				return ErrSession
+			}
+			if c.Kind == agentdv1.Command_START && h.BeforeStart != nil && h.BeforeStart(ctx, s.Peer()) != nil {
 				return ErrSession
 			}
 			// An absent outcome is never itself permission. Send's

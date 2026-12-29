@@ -41,6 +41,11 @@ func Command(f *agentdv1.Envelope, configuration string) error {
 			return ErrControl
 		}
 		digest = ModelStartDigest(configuration, f.HarnessHandle, c.Payload)
+	} else if c.Kind == agentdv1.Command_START && c.PayloadSchema == MCPCapability {
+		if _, _, ok := SplitMCPStart(c.Payload); !ok || c.ConfigurationDigest != configuration || c.ArtifactReference != "" {
+			return ErrControl
+		}
+		digest = MCPStartDigest(configuration, f.HarnessHandle, c.Payload)
 	} else {
 		if c.ConfigurationDigest != configuration || c.PayloadSchema != Capability || len(c.Payload) != 0 || c.ArtifactReference != "" {
 			return ErrControl

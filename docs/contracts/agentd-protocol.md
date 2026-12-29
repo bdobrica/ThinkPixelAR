@@ -174,6 +174,23 @@ identity for continuation/checkpoint composition; it neither authorizes access n
 proves that vendor files have been checkpointed. Homes remain ephemeral under
 ADR-0050. No Protobuf field or generated artifact changes.
 
+## Optional execution credentials
+
+Credential-bearing START commands use negotiated payload schemas. The
+`execution-model-key.v1` payload carries only the model gateway key.
+`execution-mcp-key.v1` additionally carries a separate MCP bearer. Its payload
+concatenates the 35-byte model key and 43-byte base64url MCP bearer. The START
+digest covers the payload schema, configuration digest, handle and both
+credential values. Both peers must require the MCP capability when the
+protected configuration selects an MCP endpoint.
+
+The authenticated START frame delivers the credentials to the current Attempt.
+Agentd installs them in the Codex child environment and passes only the MCP
+credential to the pinned stdio bridge. The command journal retains the START
+digest. Checkpoint exports and assistant output are checked for both credential
+values. [Execution credentials](../security/execution-credentials.md) describes
+the scope and lifetime requirements.
+
 ## Optional Codex turn start
 
 `codex-turn.v1` registers EXECUTE for the pinned Codex driver. Both peers must

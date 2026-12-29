@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -115,7 +116,7 @@ func Load(path string) (Config, error) {
 	}
 	d := json.NewDecoder(bytes.NewReader(b))
 	d.DisallowUnknownFields()
-	if d.Decode(&c) != nil || d.Decode(new(any)) != io.EOF || c.Version != 1 || c.Mode != "local" || (len(c.Bindings) == 0 && c.Demo == nil) || len(c.Bindings) > 128 || len(c.Tenants) == 0 || len(c.Tenants) > 128 {
+	if d.Decode(&c) != nil || d.Decode(new(any)) != io.EOF || c.Version != 1 || (c.Mode != "local" && !(c.Mode == "thinkpixelag" && c.Demo != nil && len(c.Bindings) == 0)) || (len(c.Bindings) == 0 && c.Demo == nil) || len(c.Bindings) > 128 || len(c.Tenants) == 0 || len(c.Tenants) > 128 {
 		return Config{}, ErrHost
 	}
 	seen := map[primitives.ID]bool{}
@@ -141,19 +142,20 @@ func Load(path string) (Config, error) {
 
 // Open validates all dependencies before opening a listener. It never migrates,
 // admits an Execution, registers a materialization or issues bootstrap on restart.
-func Open(ctx context.Context, path string, database config.Secret, kc config.Kubernetes, logger *slog.Logger) (_ *Host, err error) {
+func Open(ctx context.Context, path string, database config.Secret, kc config.Kubernetes, logger *slog.Logger, governed ...postgres.LiveRun) (_ *Host, err error) {
 	if logger == nil {
 		return nil, ErrHost
 	}
 	c, err := Load(path)
 	if err != nil {
-		return nil, ErrHost
+		return nil, fmt.Errorf("%w loading configuration", ErrHost)
 	}
 	h := &Host{}
+	stage := "database"
 	defer func() {
 		if err != nil {
 			h.Close()
-			err = ErrHost
+			err = fmt.Errorf("%w during %s", ErrHost, stage)
 		}
 	}()
 	h.db, err = sql.Open("pgx", database.Reveal())
@@ -167,16 +169,19 @@ func Open(ctx context.Context, path string, database config.Secret, kc config.Ku
 	if err = h.db.PingContext(check); err != nil {
 		return nil, err
 	}
+	stage = "Kubernetes connection"
 	conn, err := kube.Connect(kc)
 	if err != nil {
 		return nil, err
 	}
 	if c.Demo != nil {
+		stage = "demo lane configuration"
 		h.demo, err = newDemoLane(c, conn)
 		if err != nil {
 			return nil, err
 		}
 	}
+	stage = "transport policy"
 	bindings, err := postgres.NewSandboxBindings(h.db)
 	if err != nil {
 		return nil, err
@@ -185,10 +190,19 @@ func Open(ctx context.Context, path string, database config.Secret, kc config.Ku
 	if err != nil {
 		return nil, err
 	}
-	policy, err := postgres.NewAgentdLocalPolicy(h.db, c.Mode, c.Revision, "thinkpixelar/local")
+	var policy *postgres.AgentdPolicy
+	switch {
+	case c.Mode == "local" && len(governed) == 0:
+		policy, err = postgres.NewAgentdLocalPolicy(h.db, c.Mode, c.Revision, "thinkpixelar/local")
+	case c.Mode == "thinkpixelag" && len(governed) == 1:
+		policy, err = postgres.NewAgentdGovernedPolicy(h.db, c.Revision, governed[0])
+	default:
+		return nil, ErrHost
+	}
 	if err != nil {
 		return nil, err
 	}
+	stage = "substrate evidence configuration"
 	h.evidence, err = agentsandbox.NewSubstrateVerifier(conn.Client, c.EvidenceDirectory, c.Substrate)
 	if err != nil {
 		return nil, err
@@ -221,6 +235,7 @@ func Open(ctx context.Context, path string, database config.Secret, kc config.Ku
 	if err != nil {
 		return nil, err
 	}
+	stage = "Sandbox provider configuration"
 	discovery, err := agentsandbox.NewCapabilityDiscovery(conn.Discovery, conn.Client, c.Discovery)
 	if err != nil {
 		return nil, err
@@ -288,6 +303,7 @@ func Open(ctx context.Context, path string, database config.Secret, kc config.Ku
 	if err != nil {
 		return nil, err
 	}
+	stage = "mutual TLS configuration"
 	cert, err := read(c.ServerCertificate, 32768, false)
 	if err != nil {
 		return nil, err
@@ -381,6 +397,11 @@ func Open(ctx context.Context, path string, database config.Secret, kc config.Ku
 			return h.demo.plan(id)
 		}
 		return nil, ErrHost
+	}, BeforeStart: func(ctx context.Context, peer transport.Peer) error {
+		if h.demo != nil && c.Mode == "thinkpixelag" {
+			return h.demo.startRun(ctx, peer.Identity)
+		}
+		return nil
 	}, Observe: func(ctx context.Context, f *agentdv1.Envelope) error {
 		if control.IsShutdownObservation(f) {
 			logger.Info("agentd final stop observation", "sandbox_id", f.Binding.SandboxBindingId, "connection_epoch", f.ConnectionEpoch, "managed_process_stopped", string(f.GetObservation().Payload) == control.ShutdownStopped)
@@ -404,6 +425,7 @@ func Open(ctx context.Context, path string, database config.Secret, kc config.Ku
 	if err != nil {
 		return nil, err
 	}
+	stage = "listener binding"
 	h.listener, err = net.Listen("tcp", c.ListenAddress)
 	if err != nil {
 		return nil, err

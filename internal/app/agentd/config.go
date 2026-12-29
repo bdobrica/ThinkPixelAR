@@ -54,6 +54,7 @@ type Config struct {
 	Harness               HarnessConfig          `json:"harness"`
 	ModelEndpoint         string                 `json:"model_endpoint,omitempty"`
 	ModelCA               string                 `json:"model_ca,omitempty"`
+	MCPEndpoint           string                 `json:"mcp_endpoint,omitempty"`
 	DemoExport            bool                   `json:"demo_export,omitempty"`
 	Restore               *RestorePin            `json:"restore,omitempty"`
 }
@@ -105,6 +106,13 @@ func (c Config) Validate() error {
 		}
 	} else if c.ModelCA != "" || c.DemoExport || c.Restore != nil {
 		return ErrConfig
+	}
+	if c.MCPEndpoint != "" || slices.Contains(c.Capabilities, control.MCPCapability) {
+		mcp, err := url.Parse(c.MCPEndpoint)
+		if err != nil || len(c.MCPEndpoint) > 512 || mcp.Scheme != "https" || !dnsName(mcp.Hostname()) || net.ParseIP(mcp.Hostname()) != nil || mcp.User != nil || mcp.Path != "/mcp" || mcp.RawPath != "" || mcp.RawQuery != "" || mcp.ForceQuery || strings.Contains(c.MCPEndpoint, "#") ||
+			c.ModelEndpoint == "" || !slices.Contains(c.RequiredCapabilities, control.MCPCapability) {
+			return ErrConfig
+		}
 	}
 	if c.Restore != nil && (c.DemoExport || c.Binding == nil || c.Binding.SessionGeneration != 2 || !codex.ValidThreadID(c.Restore.ThreadID) ||
 		!restoreDigest.MatchString(c.Restore.RolloutSHA256) || !restoreDigest.MatchString(strings.TrimPrefix(c.Restore.WorkspaceDigest, "sha256:")) ||

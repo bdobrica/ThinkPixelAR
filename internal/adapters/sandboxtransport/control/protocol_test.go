@@ -69,3 +69,23 @@ func TestSequenceReplayAndGaps(t *testing.T) {
 		t.Fatal("old frame accepted")
 	}
 }
+
+func TestMCPStartBindsBothCredentials(t *testing.T) {
+	f := validCommand()
+	f.GetCommand().Kind = agentdv1.Command_START
+	f.GetCommand().PayloadSchema = MCPCapability
+	f.GetCommand().Payload = []byte("sk-0123456789abcdef0123456789abcdef" + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	f.RequestDigest = MCPStartDigest("configured", f.HarnessHandle, f.GetCommand().Payload)
+	if Command(f, "configured") != nil {
+		t.Fatal("negotiated START rejected")
+	}
+	f.GetCommand().Payload[len(f.GetCommand().Payload)-1] = 'b'
+	if Command(f, "configured") == nil {
+		t.Fatal("START accepted substituted MCP credential")
+	}
+	f.GetCommand().PayloadSchema = ModelCapability
+	f.RequestDigest = ModelStartDigest("configured", f.HarnessHandle, f.GetCommand().Payload)
+	if Command(f, "configured") == nil {
+		t.Fatal("model-only START accepted an MCP credential")
+	}
+}

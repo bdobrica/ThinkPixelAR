@@ -15,16 +15,16 @@ import (
 )
 
 type modelDisclosure struct {
-	key  string
-	tail map[primitives.ID]string
+	key, mcp string
+	tail     map[primitives.ID]string
 }
 
 func (d modelDisclosure) MessageText(_ context.Context, id primitives.ID, fragment string) (string, error) {
 	joined := d.tail[id] + fragment
-	if strings.Contains(joined, d.key) {
+	if strings.Contains(joined, d.key) || d.mcp != "" && strings.Contains(joined, d.mcp) {
 		return "", control.ErrControl
 	}
-	d.tail[id] = joined[max(0, len(joined)-len(d.key)+1):]
+	d.tail[id] = joined[max(0, len(joined)-max(len(d.key), len(d.mcp))+1):]
 	return fragment, nil
 }
 
@@ -70,7 +70,7 @@ func (p *Processes) turnObservations(ctx context.Context, f *agentdv1.Envelope, 
 			harness.UsageObservation: harness.Supported, harness.StructuredProcessEvents: harness.Supported,
 			harness.StructuredToolEvents: harness.Supported,
 		}, harness.AdapterLimits{EventBytes: control.MaxTurnEventBytes, EventsPerSecond: 256, BufferedEvents: 1},
-			modelDisclosure{key: c.modelKey, tail: map[primitives.ID]string{}})
+			modelDisclosure{key: c.modelKey, mcp: c.mcpToken, tail: map[primitives.ID]string{}})
 		if err != nil {
 			deliver(turnObservation{err: err})
 			return
