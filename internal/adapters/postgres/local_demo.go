@@ -29,14 +29,14 @@ func (s *Store) ClaimDemoWork(ctx context.Context, tenant, owner primitives.ID, 
 
 // PublishDemoReady commits the observed WSP-002 boundary, event and outbox
 // acknowledgement together. The storage verifier runs before this.
-func (s *Store) PublishDemoReady(ctx context.Context, msg *outbox.Message, i sessions.ProvisioningIntent, req workspace.CreateRequest, now time.Time) error {
+func (s *Store) PublishDemoReady(ctx context.Context, msg *outbox.Message, i sessions.ProvisioningIntent, b session.RuntimeBinding, req workspace.CreateRequest, now time.Time) error {
 	return s.WithinTransaction(ctx, msg.TenantID(), func(ctx context.Context, repo persistence.Repositories) error {
 		row, err := repo.Sessions().GetForUpdate(ctx, i.SessionID)
 		if err != nil {
 			return err
 		}
 		binding := row.Binding()
-		if binding.AuthorityMode != "LOCAL" || binding.RuntimeSpecDigest != i.RuntimeDigest || binding.RuntimeProfileDigest != i.ProfileDigest {
+		if binding.AuthorityMode != b.AuthorityMode || binding.AuthorityNamespace != b.AuthorityNamespace || binding.RuntimeSpecDigest != i.RuntimeDigest || binding.RuntimeProfileDigest != i.ProfileDigest {
 			return persistence.ErrConflict
 		}
 		var proven bool
@@ -99,14 +99,14 @@ func (s *Store) RetryDemoWork(ctx context.Context, msg *outbox.Message, now time
 	})
 }
 
-func (s *Store) CheckDemoWorkspace(ctx context.Context, t primitives.ID, i sessions.ProvisioningIntent) error {
+func (s *Store) CheckDemoWorkspace(ctx context.Context, t primitives.ID, i sessions.ProvisioningIntent, expected session.RuntimeBinding) error {
 	return s.WithinTransaction(ctx, t, func(ctx context.Context, repo persistence.Repositories) error {
 		row, err := repo.Sessions().Get(ctx, i.SessionID)
 		if err != nil {
 			return err
 		}
 		b := row.Binding()
-		if row.State() != session.Provisioning || b.AuthorityMode != "LOCAL" || b.RuntimeSpecDigest != i.RuntimeDigest || b.RuntimeProfileDigest != i.ProfileDigest {
+		if row.State() != session.Provisioning || b.AuthorityMode != expected.AuthorityMode || b.AuthorityNamespace != expected.AuthorityNamespace || b.RuntimeSpecDigest != i.RuntimeDigest || b.RuntimeProfileDigest != i.ProfileDigest {
 			return persistence.ErrConflict
 		}
 		return nil

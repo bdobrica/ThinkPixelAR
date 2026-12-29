@@ -63,20 +63,54 @@ func (w *demoWorker) runExecution(ctx context.Context, h *agentdhost.Host) {
 	checkpoint := w.checkpoints != nil && turn.ArtifactDigest != "" && turn.Scope.Generation == 1
 	var restore *agentd.RestorePin
 	var turnErr error
+	var governed *governedDemoRun
+	var mcpToken []byte
+	var beforeStart func(context.Context) error
+	turnCtx, cancelTurn := context.WithCancelCause(ctx)
+	defer cancelTurn(nil)
 	result := agentdhost.TurnResult{Reason: "DEMO_RESTORE_REJECTED", Stopped: true}
 	if turn.Scope.Generation == 2 {
 		restore, turnErr = w.checkpoints.restorePin(ctx, turn)
 	}
+	if turnErr == nil && w.governed != nil {
+		governed, turnErr = w.governed.bind(turn)
+		if governed != nil {
+			go governed.maintain(turnCtx, cancelTurn)
+			beforeStart = governed.start
+			setup, stop := context.WithTimeout(turnCtx, 75*time.Second)
+			mcpToken, turnErr = governed.mcp(setup, false)
+			stop()
+			defer clear(mcpToken)
+		}
+		if turnErr != nil {
+			result.Reason = "GOVERNED_RUN_PREPARATION_FAILED"
+		}
+	}
 	if turnErr == nil {
-		result, turnErr = h.RunDemoTurn(ctx, turn, w.storage.ConfigurationDigest, checkpoint, restore,
+		result, turnErr = h.RunDemoTurn(turnCtx, turn, w.storage.ConfigurationDigest, checkpoint, restore, mcpToken, beforeStart,
 			func(ctx context.Context, kind runtimeevent.Type, payload []byte) error {
 				return w.store.RecordDemoTurnEvent(ctx, turn.Scope, kind, payload, time.Now().UTC())
 			})
 	}
-	final, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	final, stop := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer stop()
 	grant := turn.Grant
-	if err = w.authority.Cancel(final, authority.Caller{TenantID: grant.TenantID, PrincipalDigest: grant.PrincipalDigest}, grant); err != nil {
+	if governed != nil {
+		authorityErr := context.Cause(turnCtx)
+		cancelTurn(nil)
+		if err = governed.finish(final, result.Completed && result.Stopped && turnErr == nil); err != nil {
+			w.logger.Warn("governed demo terminal report pending", "execution_id", turn.Scope.ExecutionID, "turn_reason", result.Reason, "authority_error", authorityErr, "report_error", err)
+			result.Completed = false
+			result.Reason = "GOVERNED_RUN_TERMINAL_UNCONFIRMED"
+		}
+		defer func() {
+			cleanup, stop := context.WithTimeout(context.Background(), 55*time.Second)
+			defer stop()
+			if _, err := governed.mcp(cleanup, true); err != nil {
+				w.logger.Warn("governed demo MCP cleanup pending", "execution_id", turn.Scope.ExecutionID)
+			}
+		}()
+	} else if w.authority != nil && w.authority.Cancel(final, authority.Caller{TenantID: grant.TenantID, PrincipalDigest: grant.PrincipalDigest}, grant) != nil {
 		result.Completed = false
 		result.Reason = "LOCAL_GRANT_RETIREMENT_UNCONFIRMED"
 	}

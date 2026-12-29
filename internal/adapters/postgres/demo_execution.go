@@ -75,12 +75,19 @@ func (s *Store) BeginDemoExecution(ctx context.Context, msg *outbox.Message, i e
 		if err != nil || !current {
 			return persistence.ErrConflict
 		}
-		_, g, err := executions.LoadLocalBinding(ctx, r, i.ExecutionID)
-		if err != nil || g.ID != i.GrantID || e.Binding().GrantDigest != i.GrantDigest {
-			return persistence.ErrConflict
+		var g authority.Grant
+		if e.Binding().AuthorityMode == "THINKPIXEL_AG" {
+			g, err = executions.VerifyGovernedBinding(e, sess)
+		} else {
+			_, g, err = executions.LoadLocalBinding(ctx, r, i.ExecutionID)
+			if err == nil {
+				stored, loadErr := r.LocalGrants().Get(ctx, g.ID)
+				if loadErr != nil || stored.State != string(authority.Active) {
+					return persistence.ErrConflict
+				}
+			}
 		}
-		stored, err := r.LocalGrants().Get(ctx, g.ID)
-		if err != nil || stored.State != string(authority.Active) {
+		if err != nil || g.ID != i.GrantID || e.Binding().GrantDigest != i.GrantDigest {
 			return persistence.ErrConflict
 		}
 		input, digest, err := r.Executions().GetInput(ctx, i.ExecutionID)
@@ -237,6 +244,9 @@ func advanceAttempt(ctx context.Context, r persistence.Repositories, a *attempt.
 
 func failQueuedDemo(ctx context.Context, r persistence.Repositories, msg *outbox.Message, e *execution.Execution, s *session.Session, g authority.Grant, now time.Time) error {
 	payload := []byte(`{"reason_code":"LOCAL_GRANT_EXPIRED_BEFORE_START"}`)
+	if g.External != nil {
+		payload = []byte(`{"reason_code":"GOVERNED_RUN_EXPIRED_BEFORE_START"}`)
+	}
 	result := &execution.TerminalResult{Reference: "/v1/executions/" + string(e.ID()), Digest: sandbox.Digest(payload)}
 	if err := e.Transition(execution.Failed, e.StateVersion(), result, now); err != nil {
 		return err
@@ -244,8 +254,10 @@ func failQueuedDemo(ctx context.Context, r persistence.Repositories, msg *outbox
 	if err := r.Executions().Update(ctx, e, e.StateVersion()-1); err != nil {
 		return err
 	}
-	if err := r.LocalGrants().Transition(ctx, g.ID, 0, string(authority.Expired), now); err != nil {
-		return err
+	if g.External == nil {
+		if err := r.LocalGrants().Transition(ctx, g.ID, 0, string(authority.Expired), now); err != nil {
+			return err
+		}
 	}
 	if err := finishDemoSession(ctx, r, s, e.ID(), session.Idle, now); err != nil {
 		return err

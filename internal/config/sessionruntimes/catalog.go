@@ -47,6 +47,21 @@ type Resolution struct {
 
 type Catalog struct{ entries map[string]Resolution }
 
+// ForThinkPixelAG binds the qualified runtime catalog to a trusted AG
+// deployment. Every Execution still requires a separate live Run claim.
+func (c *Catalog) ForThinkPixelAG(namespace string) (*Catalog, error) {
+	if c == nil || !identifier.MatchString(namespace) {
+		return nil, ErrInvalid
+	}
+	result := &Catalog{entries: make(map[string]Resolution, len(c.entries))}
+	for key, resolution := range c.entries {
+		resolution.Binding.AuthorityMode = "THINKPIXEL_AG"
+		resolution.Binding.AuthorityNamespace = namespace
+		result.entries[key] = resolution
+	}
+	return result, nil
+}
+
 // NewLocal freezes approved runtimes and validated profiles. Replacing this
 // catalog affects only new creations; idempotent replay uses durable state.
 func NewLocal(approved []Approved, profiles *runtimeprofiles.Registry, qualify Qualify) (*Catalog, error) {

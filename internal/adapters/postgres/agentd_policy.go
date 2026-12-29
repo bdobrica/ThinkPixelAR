@@ -36,11 +36,14 @@ type AgentdMaterialization struct {
 	Deadline, BootstrapDeadline                              time.Time
 }
 
-// AgentdPolicy validates already admitted local Executions; it is not the
-// LocalAuthority grant issuer. It never authorizes ThinkPixelAG mode.
+type LiveRun func(sandbox.Scope, string, string) bool
+
+// AgentdPolicy verifies the persisted grant and current transport fence.
 type AgentdPolicy struct {
 	credentials      *AgentdCredentials
 	revision, issuer string
+	mode             string
+	liveRun          LiveRun
 }
 
 var _ transport.AdmissionPolicy = (*AgentdPolicy)(nil)
@@ -55,7 +58,18 @@ func NewAgentdLocalPolicy(db *sql.DB, mode, revision, issuer string) (*AgentdPol
 	if err != nil {
 		return nil, ErrAgentdPolicy
 	}
-	return &AgentdPolicy{c, revision, issuer}, nil
+	return &AgentdPolicy{credentials: c, revision: revision, issuer: issuer, mode: "LOCAL"}, nil
+}
+
+func NewAgentdGovernedPolicy(db *sql.DB, revision string, live LiveRun) (*AgentdPolicy, error) {
+	if !credentialDigest(revision) || live == nil {
+		return nil, ErrAgentdPolicy
+	}
+	c, err := NewAgentdCredentials(db)
+	if err != nil {
+		return nil, ErrAgentdPolicy
+	}
+	return &AgentdPolicy{credentials: c, revision: revision, issuer: "thinkpixelag", mode: "THINKPIXEL_AG", liveRun: live}, nil
 }
 func policyIdentity(b *agentdv1.Binding) transport.Identity {
 	if b == nil {
@@ -109,11 +123,15 @@ func (p *AgentdPolicy) validate(ctx context.Context, tx *sql.Tx, b sandbox.Bindi
 		return ErrAgentdPolicy
 	}
 	var valid bool
-	err := tx.QueryRowContext(ctx, `SELECT authority_mode='LOCAL' AND authority_namespace=$3 AND authority_reference=$4 AND grant_digest=$5 AND created_at<=clock_timestamp() AND deadline>clock_timestamp() AND $6::timestamptz<=deadline FROM executions WHERE tenant_id=$1 AND execution_id=$2`, s.TenantID, s.ExecutionID, p.issuer, m.AuthorityReference, m.GrantDigest, m.Deadline).Scan(&valid)
+	err := tx.QueryRowContext(ctx, `SELECT authority_mode=$7 AND authority_namespace=$3 AND authority_reference=$4 AND grant_digest=$5 AND created_at<=clock_timestamp() AND deadline>clock_timestamp() AND $6::timestamptz<=deadline FROM executions WHERE tenant_id=$1 AND execution_id=$2`, s.TenantID, s.ExecutionID, p.issuer, m.AuthorityReference, m.GrantDigest, m.Deadline, p.mode).Scan(&valid)
 	if err != nil || !valid {
 		return ErrAgentdPolicy
 	}
-	if c.ModelEndpoint != "" {
+	if p.mode == "THINKPIXEL_AG" {
+		if !p.liveRun(s, m.AuthorityReference, m.GrantDigest) {
+			return ErrAgentdPolicy
+		}
+	} else if c.ModelEndpoint != "" {
 		err = tx.QueryRowContext(ctx, `SELECT EXISTS(
 			SELECT 1 FROM local_authority_grants g JOIN tenants t USING (tenant_id)
 			WHERE g.tenant_id=$1 AND g.grant_id=$2 AND g.session_id=$3
@@ -358,9 +376,16 @@ func policyFrame(f *agentdv1.Envelope, m AgentdMaterialization) (string, error) 
 	}
 	if f.GetCommand() != nil {
 		cmd := f.GetCommand()
-		if cmd.PayloadSchema == control.ModelCapability && (m.Config.ModelEndpoint == "" || f.OperationId != m.ModelStartOperationID || f.RequestDigest != m.ModelStartDigest) ||
-			cmd.Kind == agentdv1.Command_START && m.Config.ModelEndpoint != "" && cmd.PayloadSchema != control.ModelCapability {
-			return "", ErrAgentdPolicy
+		if cmd.Kind == agentdv1.Command_START {
+			schema := control.Capability
+			if m.Config.MCPEndpoint != "" {
+				schema = control.MCPCapability
+			} else if m.Config.ModelEndpoint != "" {
+				schema = control.ModelCapability
+			}
+			if cmd.PayloadSchema != schema || schema != control.Capability && (f.OperationId != m.ModelStartOperationID || f.RequestDigest != m.ModelStartDigest) {
+				return "", ErrAgentdPolicy
+			}
 		}
 		if f.GetCommand().Kind == agentdv1.Command_EXECUTE && (!slices.Contains(m.Config.RequiredCapabilities, control.TurnCapability) || f.OperationId != m.ExecuteOperationID || f.RequestDigest != m.ExecuteDigest) {
 			return "", ErrAgentdPolicy

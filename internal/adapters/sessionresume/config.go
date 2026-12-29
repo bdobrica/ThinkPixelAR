@@ -117,7 +117,7 @@ func Load(path string) (*Bundle, error) {
 	}
 	adapterBuild, archOK := codex.PinnedSHA256(c.Architecture)
 	if c.Version != 1 || c.Request.Validate() != nil || len(c.PublicKey) != ed25519.PublicKeySize ||
-		c.Issuer == "" || c.KeyID == "" || c.Binding.AuthorityMode != "LOCAL" || c.Binding.AuthorityNamespace != "thinkpixelar/local" ||
+		c.Issuer == "" || c.KeyID == "" || !((c.Binding.AuthorityMode == "LOCAL" && c.Binding.AuthorityNamespace == "thinkpixelar/local") || (c.Binding.AuthorityMode == "THINKPIXEL_AG" && c.Binding.AuthorityNamespace == "thinkpixelag")) ||
 		!filepath.IsAbs(c.Directory) || !sshHostPattern.MatchString(c.SSH) || !sshHostPattern.MatchString(c.WorkerSSH) ||
 		(c.SSHIdentityFile != "" && (!filepath.IsAbs(c.SSHIdentityFile) || !absDirPattern.MatchString(c.SSHIdentityFile))) ||
 		!k8sNamePattern.MatchString(c.Namespace) || c.NamespaceUID == "" || !imageRefPattern.MatchString(c.Image) ||

@@ -41,6 +41,7 @@ type demoConfig struct {
 	UserID, GroupID int64
 	Artifact        *kubeworkspace.InitialArtifact
 	Checkpoint      *checkpointConfig
+	Governed        *governedDemoConfig
 }
 
 type workspaceScope struct{}
@@ -56,6 +57,7 @@ type demoWorker struct {
 	authority      *local.Authority
 	artifact       *kubeworkspace.InitialArtifact
 	checkpoints    *demoCheckpoints
+	governed       *governedDemo
 }
 
 func openDemo(ctx context.Context, path string, cfg config.Config, store *postgres.Store, db *sql.DB, catalog *sessionruntimes.Catalog, options *httpadapter.Options) (*demoWorker, error) {
@@ -101,6 +103,12 @@ func openDemo(ctx context.Context, path string, cfg config.Config, store *postgr
 	if !ok || profile.IsolationClass != "microvm-strong" || profile.Storage.AccessMode != "single-writer" || profile.Storage.EncryptionRequired || profile.Storage.WorkspaceBytes < 16<<20 || len(profile.Platform.Architectures) != 1 || (profile.Platform.Architectures[0] != "amd64" && profile.Platform.Architectures[0] != "arm64") {
 		return nil, errDemoConfig
 	}
+	if d.Governed != nil {
+		catalog, err = catalog.ForThinkPixelAG("thinkpixelag")
+		if err != nil {
+			return nil, err
+		}
+	}
 	resolution, err := catalog.Resolve(cfg.LocalSessions.RuntimeID, profile.Name)
 	if err != nil {
 		return nil, err
@@ -127,39 +135,55 @@ func openDemo(ctx context.Context, path string, cfg config.Config, store *postgr
 			return nil, err
 		}
 	}
-	if d.Artifact != nil {
+	if d.Artifact != nil || d.Governed != nil {
+		var sources []sessions.Source
+		if d.Artifact != nil {
+			sources = []sessions.Source{{Kind: "artifact", Reference: d.Artifact.Reference, Digest: d.Artifact.Digest}}
+		}
 		options.Sessions, err = sessions.NewCreator(store, catalog, options.Clock,
 			func(_ context.Context, c sessions.Caller, _ sessions.CreateRequest, _ primitives.ID) error {
 				if c.TenantID != tenant {
 					return sessions.ErrForbidden
 				}
 				return nil
-			}, sessions.Source{Kind: "artifact", Reference: d.Artifact.Reference, Digest: d.Artifact.Digest})
+			}, sources...)
 		if err != nil {
 			return nil, err
 		}
 	}
-	authority, err := local.New(local.Config{
-		Mode: "local", Revision: resolution.PolicyDigest, DefaultProfile: profile.Name, Profiles: []string{profile.Name},
-		DefaultDuration: 10 * time.Minute, MaximumDuration: 10 * time.Minute,
-		CPU: profile.Resources.CPU.Limit, Memory: profile.Resources.Memory.Limit,
-		EphemeralStorage: profile.Resources.EphemeralStorage.Limit, MaxProcesses: profile.Resources.MaxProcesses,
-		WorkspaceBytes: profile.Storage.WorkspaceBytes, Networks: []string{profile.Network.Profile}, Architectures: profile.Platform.Architectures,
-		Runtimes: []local.ApprovedRuntime{{Binding: resolution.Binding, Profiles: []string{profile.Name}}}, Tenants: []string{string(tenant)},
-	}, registry, store, options.Clock, local.Observability{Logger: options.Logger, Metrics: options.Metrics})
-	if err != nil {
-		return nil, err
-	}
-	options.Authority = authority
 	readAccess := func(_ context.Context, c executions.Caller, _ primitives.ID, _ primitives.ID) error {
 		if c.TenantID != tenant {
 			return executions.ErrNotFound
 		}
 		return nil
 	}
-	options.Executions, err = executions.NewLocalCreator(store, demoAdmission{authority}, options.Clock, func(ctx context.Context, c executions.Caller, sid primitives.ID, _ executions.CreateRequest) error {
+	createAccess := func(ctx context.Context, c executions.Caller, sid primitives.ID, _ executions.CreateRequest) error {
 		return readAccess(ctx, c, sid, "")
-	})
+	}
+	var localAuthority *local.Authority
+	var governed *governedDemo
+	if d.Governed != nil {
+		governed, err = openGovernedDemo(*d.Governed, resolution, profile, tenant)
+		if err != nil {
+			return nil, err
+		}
+		options.Authority = governed
+		options.Executions, err = executions.NewGovernedCreator(store, governed.admit, options.Clock, createAccess)
+	} else {
+		localAuthority, err = local.New(local.Config{
+			Mode: "local", Revision: resolution.PolicyDigest, DefaultProfile: profile.Name, Profiles: []string{profile.Name},
+			DefaultDuration: 10 * time.Minute, MaximumDuration: 10 * time.Minute,
+			CPU: profile.Resources.CPU.Limit, Memory: profile.Resources.Memory.Limit,
+			EphemeralStorage: profile.Resources.EphemeralStorage.Limit, MaxProcesses: profile.Resources.MaxProcesses,
+			WorkspaceBytes: profile.Storage.WorkspaceBytes, Networks: []string{profile.Network.Profile}, Architectures: profile.Platform.Architectures,
+			Runtimes: []local.ApprovedRuntime{{Binding: resolution.Binding, Profiles: []string{profile.Name}}}, Tenants: []string{string(tenant)},
+		}, registry, store, options.Clock, local.Observability{Logger: options.Logger, Metrics: options.Metrics})
+		if err != nil {
+			return nil, err
+		}
+		options.Authority = localAuthority
+		options.Executions, err = executions.NewLocalCreator(store, demoAdmission{localAuthority}, options.Clock, createAccess)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -211,7 +235,7 @@ func openDemo(ctx context.Context, path string, cfg config.Config, store *postgr
 	if err != nil {
 		return nil, err
 	}
-	return &demoWorker{tenant, owner, store, catalog, creator, storage, profile.Storage.WorkspaceBytes, options.Logger, authority, d.Artifact, archive}, nil
+	return &demoWorker{tenant: tenant, owner: owner, store: store, catalog: catalog, creator: creator, storage: storage, workspaceBytes: profile.Storage.WorkspaceBytes, logger: options.Logger, authority: localAuthority, artifact: d.Artifact, checkpoints: archive, governed: governed}, nil
 }
 
 type demoAdmission struct{ *local.Authority }
@@ -266,7 +290,7 @@ func (w *demoWorker) provision(ctx context.Context, msg *outbox.Message) error {
 	if e != nil || q != nil || a != nil || sandbox.Digest(implementation) != i.ImplementationDigest || sandbox.Digest(qualification) != sandbox.Digest(approvedQualification) {
 		return workspace.ErrIntegrity
 	}
-	if err = w.store.CheckDemoWorkspace(ctx, msg.TenantID(), i); err != nil {
+	if err = w.store.CheckDemoWorkspace(ctx, msg.TenantID(), i, r.Binding); err != nil {
 		return err
 	}
 	req := workspace.CreateRequest{TenantID: msg.TenantID(), SessionID: i.SessionID, WorkspaceID: i.WorkspaceID,
@@ -287,5 +311,5 @@ func (w *demoWorker) provision(ctx context.Context, msg *outbox.Message) error {
 	if !ready {
 		return w.store.RetryDemoWork(ctx, msg, time.Now().UTC())
 	}
-	return w.store.PublishDemoReady(ctx, msg, i, req, time.Now().UTC())
+	return w.store.PublishDemoReady(ctx, msg, i, r.Binding, req, time.Now().UTC())
 }

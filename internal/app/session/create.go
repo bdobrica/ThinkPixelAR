@@ -182,7 +182,11 @@ func (c *Creator) Create(ctx context.Context, caller Caller, key string, r Creat
 		if err = repos.Sessions().Add(ctx, s); err != nil {
 			return err
 		}
-		result.View = View{ID: sessionID, State: s.State(), StateVersion: s.StateVersion(), Generation: s.ExecutionGeneration(), RuntimeID: r.RuntimeID, ProfileID: r.ProfileID, WorkspaceID: workspaceID, AuthorityMode: "local", AuthorityIssuer: resolution.Binding.AuthorityNamespace, CreatedAt: now, UpdatedAt: now}
+		mode := "local"
+		if resolution.Binding.AuthorityMode == "THINKPIXEL_AG" {
+			mode = "thinkpixelag"
+		}
+		result.View = View{ID: sessionID, State: s.State(), StateVersion: s.StateVersion(), Generation: s.ExecutionGeneration(), RuntimeID: r.RuntimeID, ProfileID: r.ProfileID, WorkspaceID: workspaceID, AuthorityMode: mode, AuthorityIssuer: resolution.Binding.AuthorityNamespace, CreatedAt: now, UpdatedAt: now}
 		payload, _ := json.Marshal(struct {
 			State           domain.State `json:"state"`
 			AuthorityMode   string       `json:"authority_mode"`

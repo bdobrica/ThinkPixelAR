@@ -176,13 +176,18 @@ class Collector:
                     and pod["spec"]["dnsConfig"]["nameservers"] == [dns], "unexpected guest DNS")
             api = self.get("service", "kubernetes", "default")["spec"]["clusterIP"]
             master_ip = self.api.rsplit("@", 1)[-1]
-            checks = {"ar": [ar[0], ar[1]], "gateway": [gw[0], gw[1] if len(gw) == 2 else "443"],
-                      "kube_service": [api, "443"], "kube_node": [master_ip, "6443"],
+            allowed = {"ar": [ar[0], ar[1]], "gateway": [gw[0], gw[1] if len(gw) == 2 else "443"]}
+            if self.config["Demo"].get("MCPEndpoint"):
+                mcp = self.config["Demo"]["MCPEndpoint"].removeprefix("https://").removesuffix("/mcp").rsplit(":", 1)
+                allowed["mcp"] = [mcp[0], mcp[1] if len(mcp) == 2 else "443"]
+            denied = {"kube_service": [api, "443"], "kube_node": [master_ip, "6443"],
                       "metadata": ["169.254.169.254", "80"], "direct_internet": ["1.1.1.1", "443"]}
-            script = """dns=$1; shift
-            nc -z -w 2 "$1" "$2" || exit 7
-            nc -z -w 2 "$3" "$4" || exit 7
-            shift 4
+            script = """dns=$1; allowed=$2; shift 2
+            while [ "$allowed" -gt 0 ]; do
+              nc -z -w 2 "$1" "$2" || exit 7
+              shift 2
+              allowed=$((allowed-1))
+            done
             for n in 1 2 3 4; do
               if nc -z -w 1 "$1" "$2"; then exit 8; fi
               shift 2
@@ -190,15 +195,15 @@ class Collector:
             if nslookup example.org "$dns" >/dev/null 2>&1; then exit 9; fi
             printf 'qualified\n'
             """
-            result = self.kubectl("-n", ns, "exec", name, "--", "/bin/sh", "-ec", script, "probe", dns,
-                                  *(arg for addr in checks.values() for arg in addr))
+            result = self.kubectl("-n", ns, "exec", name, "--", "/bin/sh", "-ec", script, "probe", dns, str(len(allowed)),
+                                  *(arg for addr in (allowed | denied).values() for arg in addr))
             require(result.strip() == b"qualified", "egress or restricted DNS check failed")
             table = ssh(self.worker, ["sudo", "iptables-save", "-t", "filter"])
             ip = pod["status"]["podIP"]
             lines = [line for line in table.splitlines() if (ip + "/32").encode() in line and b"KUBE-POD-FW-" in line]
             require(lines and b"KUBE-NWPLCY-DEFAULT" in table and policy["metadata"]["name"].encode() in table,
                     "no matching host network policy chain")
-            return {"pod_ip": ip, "checks": checks, "dns": dns, "filter_digest": digest(table)}
+            return {"pod_ip": ip, "checks": allowed | denied, "dns": dns, "filter_digest": digest(table)}
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
             host = pool.submit(host_proof)

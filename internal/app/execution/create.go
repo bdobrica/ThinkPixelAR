@@ -45,6 +45,8 @@ type Caller = sessions.Caller
 type LocalAdmission interface {
 	AdmitInTransaction(context.Context, persistence.Repositories, authority.Caller, authority.Request) (authority.Grant, error)
 }
+
+type GovernedAdmission func(context.Context, authority.Caller, authority.Request, session.RuntimeBinding, primitives.ID) (authority.Grant, error)
 type CreateRequest struct {
 	Input        string `json:"input"`
 	RunReference string `json:"run_reference,omitempty"`
@@ -82,6 +84,7 @@ type QueueIntent struct {
 type Creator struct {
 	store     persistence.TransactionManager
 	admission LocalAdmission
+	governed  GovernedAdmission
 	clock     clock.Clock
 	access    Access
 }
@@ -90,7 +93,14 @@ func NewLocalCreator(store persistence.TransactionManager, admission LocalAdmiss
 	if store == nil || admission == nil || clk == nil || access == nil {
 		return nil, ErrUnavailable
 	}
-	return &Creator{store, admission, clk, access}, nil
+	return &Creator{store: store, admission: admission, clock: clk, access: access}, nil
+}
+
+func NewGovernedCreator(store persistence.TransactionManager, admit GovernedAdmission, clk clock.Clock, access Access) (*Creator, error) {
+	if store == nil || admit == nil || clk == nil || access == nil {
+		return nil, ErrUnavailable
+	}
+	return &Creator{store: store, governed: admit, clock: clk, access: access}, nil
 }
 func (c *Creator) Create(ctx context.Context, caller Caller, sid primitives.ID, version uint64, key string, r CreateRequest) (Result, error) {
 	var result Result
@@ -103,7 +113,7 @@ func (c *Creator) Create(ctx context.Context, caller Caller, sid primitives.ID, 
 	if !keyPattern.MatchString(key) || version == 0 || version > math.MaxInt64 || len(r.Input) == 0 || len(r.Input) > 262144 || !utf8.ValidString(r.Input) {
 		return result, ErrInvalid
 	}
-	if r.RunReference != "" {
+	if (r.RunReference != "") != (c.governed != nil) {
 		return result, ErrUnsupported
 	}
 	raw, _ := json.Marshal(struct {
@@ -113,6 +123,14 @@ func (c *Creator) Create(ctx context.Context, caller Caller, sid primitives.ID, 
 	}{sid, version, r})
 	digest := sandbox.Digest(raw)
 	scope := idempotency.Scope{PrincipalDigest: caller.PrincipalDigest, Action: CreateAction, KeyDigest: sandbox.Digest([]byte(string(sid) + "/" + key))}
+	var governed authority.Grant
+	if c.governed != nil {
+		var err error
+		governed, result, err = c.prepareGoverned(ctx, caller, sid, version, r, scope, digest)
+		if err != nil || result.Replayed {
+			return result, err
+		}
+	}
 	now := c.clock.Now().UTC()
 	ids := make([]primitives.ID, 5)
 	for i := range ids {
@@ -157,24 +175,37 @@ func (c *Creator) Create(ctx context.Context, caller Caller, sid primitives.ID, 
 			return ErrConflict
 		}
 		b := s.Binding()
-		if b.AuthorityMode != "LOCAL" || b.AuthorityNamespace != authority.LocalIssuer {
-			return ErrUnsupported
+		g, externalRun, grantDigest := governed, "", ""
+		var stored persistence.LocalGrantRecord
+		var evidence []byte
+		if c.governed == nil {
+			if b.AuthorityMode != "LOCAL" || b.AuthorityNamespace != authority.LocalIssuer {
+				return ErrUnsupported
+			}
+			g, err = c.admission.AdmitInTransaction(ctx, repos, authority.Caller{TenantID: caller.TenantID, PrincipalDigest: caller.PrincipalDigest}, authority.Request{SessionID: sid, SessionVersion: version, Generation: s.ExecutionGeneration() + 1, KeyDigest: scope.KeyDigest, RequestDigest: digest})
+			if err != nil {
+				return err
+			}
+			stored, err = repos.LocalGrants().Get(ctx, g.ID)
+			if err != nil {
+				return err
+			}
+			grantRaw, err := json.Marshal(g)
+			if err != nil || g.Mode != authority.LocalMode || g.Issuer != authority.LocalIssuer || stored.State != "ACTIVE" || stored.SessionID != sid || !bytes.Equal(stored.Snapshot, grantRaw) || stored.Digest != sandbox.Digest(grantRaw) {
+				return ErrDenied
+			}
+			grantDigest = stored.Digest
+			evidence, err = json.Marshal(b)
+		} else {
+			if b.AuthorityMode != "THINKPIXEL_AG" || g.Mode != "thinkpixelag" || g.External == nil || string(g.External.RunID) != r.RunReference {
+				return ErrDenied
+			}
+			externalRun = r.RunReference
+			evidence, err = governedEvidence(g)
+			grantDigest = sandbox.Digest(evidence)
 		}
-		// Issuance and its replay record commit with the Execution, never separately.
-		g, err := c.admission.AdmitInTransaction(ctx, repos, authority.Caller{TenantID: caller.TenantID, PrincipalDigest: caller.PrincipalDigest}, authority.Request{SessionID: sid, SessionVersion: version, Generation: s.ExecutionGeneration() + 1, KeyDigest: scope.KeyDigest, RequestDigest: digest})
-		if err != nil {
-			return err
-		}
-		stored, err := repos.LocalGrants().Get(ctx, g.ID)
-		if err != nil {
-			return err
-		}
-		grantRaw, err := json.Marshal(g)
-		if err != nil {
-			return err
-		}
-		now = c.clock.Now().UTC() // after issuance/locking; expiry is inclusive
-		if g.Mode != authority.LocalMode || g.Issuer != authority.LocalIssuer || g.TenantID != caller.TenantID || g.PrincipalDigest != caller.PrincipalDigest || g.SessionID != sid || g.SessionVersion != version || g.Generation != s.ExecutionGeneration()+1 || g.RequestDigest != digest || !g.ExpiresAt.After(now) || g.IssuedAt.After(now) || stored.State != "ACTIVE" || stored.SessionID != sid || !bytes.Equal(stored.Snapshot, grantRaw) || stored.Digest != sandbox.Digest(grantRaw) || !sameRuntime(g.Runtime, b) {
+		now = c.clock.Now().UTC()
+		if err != nil || g.Issuer != b.AuthorityNamespace || g.TenantID != caller.TenantID || g.PrincipalDigest != caller.PrincipalDigest || g.SessionID != sid || g.SessionVersion != version || g.Generation != s.ExecutionGeneration()+1 || g.RequestDigest != digest || !g.ExpiresAt.After(now) || g.IssuedAt.After(now) || !sameRuntime(g.Runtime, b) {
 			return ErrDenied
 		}
 		if err = s.Transition(session.Active, version, now); err != nil {
@@ -184,15 +215,20 @@ func (c *Creator) Create(ctx context.Context, caller Caller, sid primitives.ID, 
 		if err = repos.Sessions().Activate(ctx, s, version, eid); err != nil {
 			return err
 		}
-		evidence, err := json.Marshal(b)
+		reference := string(g.ID)
+		if externalRun != "" {
+			reference = externalRun
+		}
+		e, err := domain.New(caller.TenantID, eid, domain.Binding{SessionID: sid, SessionGeneration: s.ExecutionGeneration(), AuthorityMode: b.AuthorityMode, AuthorityNamespace: g.Issuer, AuthorityReference: reference, ExternalRunID: externalRun, GrantDigest: grantDigest, AgentID: b.AgentID, AgentVersionID: b.AgentVersionID, AgentEvidence: evidence, AgentEvidenceDigest: sandbox.Digest(evidence)}, g.ExpiresAt, now)
 		if err != nil {
 			return err
 		}
-		e, err := domain.New(caller.TenantID, eid, domain.Binding{SessionID: sid, SessionGeneration: s.ExecutionGeneration(), AuthorityMode: b.AuthorityMode, AuthorityNamespace: g.Issuer, AuthorityReference: string(g.ID), GrantDigest: stored.Digest, AgentID: b.AgentID, AgentVersionID: b.AgentVersionID, AgentEvidence: evidence, AgentEvidenceDigest: sandbox.Digest(evidence)}, g.ExpiresAt, now)
-		if err != nil {
-			return err
+		if g.External == nil {
+			_, err = verifyLocalBinding(e, s, stored)
+		} else {
+			_, err = VerifyGovernedBinding(e, s)
 		}
-		if _, err = verifyLocalBinding(e, s, stored); err != nil {
+		if err != nil {
 			return ErrDenied
 		}
 		if err = repos.Executions().Add(ctx, e); err != nil {
@@ -226,7 +262,7 @@ func (c *Creator) Create(ctx context.Context, caller Caller, sid primitives.ID, 
 		if err = repos.RuntimeEvents().Append(ctx, event); err != nil {
 			return err
 		}
-		payload, _ = json.Marshal(QueueIntent{eid, sid, s.ExecutionGeneration(), inputDigest, g.ID, stored.Digest})
+		payload, _ = json.Marshal(QueueIntent{eid, sid, s.ExecutionGeneration(), inputDigest, g.ID, grantDigest})
 		message, err := outbox.New(caller.TenantID, messageID, outbox.Envelope{Topic: "execution.materialize.v1", SchemaVersion: "1", EventID: eventID, AggregateType: "execution_creation", AggregateID: operation, AggregateVersion: 1, Payload: payload, PayloadDigest: sandbox.Digest(payload)}, now, now)
 		if err != nil {
 			return err

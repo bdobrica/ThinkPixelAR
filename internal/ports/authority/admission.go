@@ -2,6 +2,7 @@ package authority
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -53,6 +54,16 @@ type Grant struct {
 	Implementation                      []byte
 	Capabilities                        []string
 	IssuedAt, ExpiresAt                 time.Time
+	External                            *ExternalGrant `json:",omitempty"`
+}
+
+// ExternalGrant binds a durable AR Execution to a claimed governed Run. Lease
+// renewal is runtime state and does not change this original admission evidence.
+type ExternalGrant struct {
+	RunID, LeaseID, WorkerID primitives.ID
+	Fence                    uint64
+	VersionDigest            string
+	AdmissionEvidence        json.RawMessage
 }
 
 // Admission is the issuance portion of RunAuthority. Lifecycle validation and

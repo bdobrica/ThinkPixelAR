@@ -106,13 +106,20 @@ func run(logger *slog.Logger) error {
 		if err != nil {
 			return agentdhost.ErrHost
 		}
-		agentd, err = agentdhost.Open(ctx, path, cfg.Database.URL, kc, logger)
+		var governed []postgres.LiveRun
+		if demo != nil && demo.governed != nil {
+			governed = []postgres.LiveRun{demo.governed.live}
+		}
+		agentd, err = agentdhost.Open(ctx, path, cfg.Database.URL, kc, logger, governed...)
 		if err != nil {
 			return err
 		}
 		defer agentd.Close()
 	}
 	if agentd.DemoEnabled() && demo == nil {
+		return errDemoConfig
+	}
+	if demo != nil && demo.governed != nil && !agentd.DemoEnabled() {
 		return errDemoConfig
 	}
 	server, err := httpadapter.NewServer(options)

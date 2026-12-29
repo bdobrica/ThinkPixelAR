@@ -21,14 +21,17 @@ def main():
     parser.add_argument("--prompt", required=True)
     parser.add_argument("--runtime", default="demo-codex")
     parser.add_argument("--profile", default="coding-medium-secure")
+    parser.add_argument("--run-reference", help="previously admitted ThinkPixelAG Run ID")
     parser.add_argument("--artifact")
     parser.add_argument("--digest")
-    parser.add_argument("--after-resume", type=pathlib.Path, help="result JSON from thinkpixel-session-resume")
+    session = parser.add_mutually_exclusive_group()
+    session.add_argument("--after-resume", type=pathlib.Path, help="result JSON from thinkpixel-session-resume")
+    session.add_argument("--prepared-session", type=pathlib.Path, help="READY artifact Session JSON with session_id and version")
     args = parser.parse_args()
     u = urllib.parse.urlsplit(args.url)
     if u.scheme != "http" or u.path or u.query or u.fragment or u.username or not ipaddress.ip_address(u.hostname).is_loopback:
         parser.error("--url must be a loopback address")
-    if bool(args.artifact) != bool(args.digest) or (args.after_resume and args.artifact):
+    if bool(args.artifact) != bool(args.digest) or ((args.after_resume or args.prepared_session) and args.artifact):
         parser.error("--artifact and --digest are used together for a new Session")
     token = args.token_file.read_text().strip()
     client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -77,6 +80,9 @@ def main():
         if resume["State"] not in ("READY", "IDLE"):
             raise SystemExit("The restore probe did not publish readiness")
         session_id, version = resume["SessionID"], resume["Version"]
+    elif args.prepared_session:
+        prepared = json.loads(args.prepared_session.read_bytes())
+        session_id, version = prepared["session_id"], prepared["version"]
     else:
         source = {"kind": "empty"}
         if args.artifact:
@@ -94,7 +100,10 @@ def main():
         stream.close()
     print("Session", session_id, "version", version, flush=True)
 
-    with request("POST", f"/v1/sessions/{session_id}/executions", {"input": args.prompt}, version) as res:
+    body = {"input": args.prompt}
+    if args.run_reference:
+        body["run_reference"] = args.run_reference
+    with request("POST", f"/v1/sessions/{session_id}/executions", body, version) as res:
         execution = json.load(res)
     eid = execution["id"]
     print("Execution", eid, "generation", execution["generation"], flush=True)
@@ -112,7 +121,7 @@ def main():
         status = json.load(res)
     if status["state"] != "SUCCEEDED":
         raise SystemExit(f'Execution state: {status["state"]}')
-    if args.artifact:
+    if args.artifact or args.prepared_session:
         stream = events(f"/v1/sessions/{session_id}/events/stream")
         for _, event in stream:
             if event["type"] == "session.state_changed" and event["payload"]["state"] == "SUSPENDED":

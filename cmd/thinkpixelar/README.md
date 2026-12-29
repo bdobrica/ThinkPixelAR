@@ -74,3 +74,29 @@ the approved allocation and do not provide a filesystem quota or CSI snapshot.
 See the [local Milestone 1 runbook](../../docs/operations/local-milestone-one.md)
 for the approved-file source, agentd and LLMGW setup, and the two-turn
 suspend and resume workflow.
+
+## Governed demo
+
+The operator can run the same approved-file lifecycle under an admitted
+ThinkPixelAG Run. Add `Governed` to the protected demo configuration and set
+`Mode` to `thinkpixelag` in the agentd listener configuration. Pin the AG agent
+ID and immutable version digest in the runtime approval. Set `Endpoint`,
+`ServerName`, `CA`, `Certificate`, `Key`, `WorkerID`, and `SubjectID` in
+`Governed`. The AR controller uses the worker mTLS identity to claim, renew,
+start, and report the Run. Keep the key and operator kubeconfig outside the
+guest. Provision the Session before admitting a time-limited Run and pass its
+ID as `run_reference` on Execution creation or `--run-reference` on the demo
+command. Continuation uses a fresh Run for the same approved version.
+
+Set `MCPHook` to an operator-controlled executable that provisions one scoped
+ThinkPixelTG endpoint for the Attempt. Pass deployment-specific settings through
+that executable. The admitted guest image must contain
+the pinned `thinkpixeltg-mcp` stdio bridge at `/usr/local/bin/thinkpixeltg-mcp`.
+Pin the TLS `MCPEndpoint` in the agentd demo configuration, include its public
+CA alongside the LLMGW CA in `ModelCAFile`, and qualify both routes. AR sends
+only the short-lived model and MCP credentials in the authenticated START
+frame. TG validates current Run authority before any external tool operation.
+`ToolCalls` pins the call ceiling actually enforced by the TG endpoint and
+`MaxRunSeconds` bounds the admitted Run duration.
+LLMGW scopes the model key by model, expiration, and rate. Cumulative LLM token
+ceilings require gateway enforcement before AR can accept those grants.
