@@ -56,7 +56,11 @@ func TestLiveCodexModelContinuation(t *testing.T) {
 		t.Fatal("gateway admin token file unavailable")
 	}
 	defer clear(token)
-	keys, err := llmgw.NewKeys(base, "gpt-6-luna", strings.TrimSpace(string(token)))
+	model := os.Getenv("THINKPIXELAR_TEST_LLMGW_MODEL")
+	if model == "" {
+		model = "gpt-6-luna"
+	}
+	keys, err := llmgw.NewKeys(base, model, strings.TrimSpace(string(token)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +112,7 @@ func TestLiveCodexModelContinuation(t *testing.T) {
 		p := &Processes{config: HarnessConfig{Argv: append([]string{binary}, codex.Command()[1:]...), WorkingDirectory: work,
 			StartTimeoutMS: 10000, StopGraceMS: 1000, KillWaitMS: 1000}, codex: true,
 			createThread: true, executeTurn: true, modelEndpoint: strings.Replace(server.URL, "127.0.0.1", "localhost", 1) + "/v1",
-			modelCA: ca, checkpointExport: generation == 1, restore: restore}
+			model: model, modelCA: ca, checkpointExport: generation == 1, restore: restore}
 		defer func() { _ = p.Shutdown(context.Background(), nil) }()
 		id, e := p.startWithModel(ctx, key.Secret)
 		if e != nil {

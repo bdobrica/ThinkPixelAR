@@ -175,6 +175,7 @@ func TestCodexSuppressedDiagnosticsDoNotStopChild(t *testing.T) {
 	p := codexFixture(t, "large-diagnostic")
 	p.sanitizer = nil
 	p.modelEndpoint = "https://gateway.test/v1"
+	p.model = "approved-codex-model"
 	id, err := p.startWithModel(t.Context(), []byte("sk-"+strings.Repeat("a", 32)))
 	if err != nil || !p.Status().ProtocolReady {
 		t.Fatal("suppressed diagnostics interrupted startup", err)
