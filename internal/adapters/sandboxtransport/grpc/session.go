@@ -3,9 +3,12 @@ package grpctransport
 import (
 	"context"
 	"encoding/hex"
+	"errors"
+	"io"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	agentdv1 "github.com/bdobrica/ThinkPixelAR/api/agentd/v1"
@@ -36,12 +39,28 @@ type Session struct {
 	close              func()
 	activity           chan struct{}
 	once               sync.Once
+	failure            atomic.Pointer[string]
 }
 
 func (s *Session) Peer() transport.Peer { return s.peer }
 
 func (s *Session) Context() context.Context   { return s.ctx }
 func (s *Session) Welcome() *agentdv1.Welcome { return proto.Clone(s.welcome).(*agentdv1.Welcome) }
+
+// FailureReason reports the first local transport fault using a fixed category.
+// It contains no peer data and does not establish a command or turn outcome.
+func (s *Session) FailureReason() string {
+	if reason := s.failure.Load(); reason != nil {
+		return *reason
+	}
+	return ""
+}
+
+func (s *Session) fail(reason string) {
+	s.failure.CompareAndSwap(nil, &reason)
+	s.Close()
+}
+
 func (s *Session) Close() {
 	s.once.Do(func() {
 		s.cancel()
@@ -55,18 +74,22 @@ func (s *Session) Send(frame *agentdv1.Envelope) error {
 		return ErrTransport
 	}
 	defer s.sendMu.Unlock()
-	if s.sendRate == nil || !s.sendRate.Allow() || !s.valid(frame, s.server) {
-		s.Close()
+	if s.sendRate == nil || !s.sendRate.Allow() {
+		s.fail("send_rate")
+		return ErrTransport
+	}
+	if !s.valid(frame, s.server) {
+		s.fail("send_frame")
 		return ErrTransport
 	}
 	copy := proto.Clone(frame).(*agentdv1.Envelope)
 	if s.authorize(copy) != nil {
-		s.Close()
+		s.fail("send_authorization")
 		return ErrTransport
 	}
 	_, err := bounded(s.ctx, s.window(), func() (struct{}, error) { return struct{}{}, s.stream.Send(copy) })
 	if err != nil {
-		s.Close()
+		s.fail("send_io")
 		return ErrTransport
 	}
 	return nil
@@ -77,12 +100,30 @@ func (s *Session) Recv() (*agentdv1.Envelope, error) {
 	}
 	defer s.recvMu.Unlock()
 	frame, err := bounded(s.ctx, s.window(), s.stream.Recv)
-	if err != nil || s.recvRate == nil || !s.recvRate.Allow() || !s.valid(frame, !s.server) {
-		s.Close()
+	if err != nil {
+		switch {
+		case errors.Is(err, io.EOF):
+			s.fail("peer_closed")
+		case s.ctx.Err() != nil:
+			// A local close or a previously recorded fault already ended it.
+			s.Close()
+		case errors.Is(err, ErrTransport):
+			s.fail("receive_timeout")
+		default:
+			s.fail("receive_io")
+		}
+		return nil, ErrTransport
+	}
+	if s.recvRate == nil || !s.recvRate.Allow() {
+		s.fail("receive_rate")
+		return nil, ErrTransport
+	}
+	if !s.valid(frame, !s.server) {
+		s.fail("receive_frame")
 		return nil, ErrTransport
 	}
 	if s.authorize(frame) != nil {
-		s.Close()
+		s.fail("receive_authorization")
 		return nil, ErrTransport
 	}
 	if s.activity != nil {
@@ -198,6 +239,7 @@ func (s *Session) watch() {
 			case <-s.ctx.Done():
 				return
 			case <-timer.C:
+				s.fail("liveness_timeout")
 				return
 			case <-s.activity:
 				timer.Reset(s.window())

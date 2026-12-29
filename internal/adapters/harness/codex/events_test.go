@@ -254,6 +254,32 @@ func TestEventsBoundsAndCancellation(t *testing.T) {
 	}
 }
 
+func TestEventFailureDiagnostics(t *testing.T) {
+	for _, tt := range []struct {
+		name, frame, reason, kind string
+	}{
+		{"EOF", "", "eof_before_terminal", ""},
+		{"oversized", strings.Repeat("private-content", maxHandshakeBytes), "frame_too_large", ""},
+		{"unknown method", notification("private-content", map[string]any{"threadId": testThreadID, "turnId": testTurnID}), "protocol_rejected", "other_notification"},
+		{"rejected item", itemNotification("commandExecution", "cmd", false, map[string]any{"unexpected": "private-content"}), "protocol_rejected", "item/started"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s, _ := fixtureEvents(t, turnNotification("turn/started", "inProgress")+tt.frame, nil)
+			if _, err := s.Next(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.Next(t.Context()); err == nil || err == io.EOF {
+				t.Fatal("broken stream did not fail")
+			}
+			got := DescribeEventFailure(s)
+			if got.Reason != tt.reason || got.FrameKind != tt.kind || got.LastSequence != 1 ||
+				got.FrameBytes != min(len(tt.frame), maxHandshakeBytes) {
+				t.Fatalf("unexpected safe diagnostics %+v", got)
+			}
+		})
+	}
+}
+
 func TestEventsBindingAndSubscription(t *testing.T) {
 	in, input := io.Pipe()
 	output, out := io.Pipe()

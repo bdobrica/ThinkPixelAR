@@ -177,9 +177,13 @@ func (p *ProcessControl) execute(ctx context.Context, f *agentdv1.Envelope) comm
 	return result
 }
 func (p *ProcessControl) Disconnected(ctx context.Context) error {
-	id := p.processes.Status().ProcessID
+	status := p.processes.Status()
+	id := status.ProcessID
 	if id == "" {
 		return nil
+	}
+	if p.processes.logger != nil && !status.ExitObserved {
+		p.processes.logger.Info("agentd stopping harness after control disconnect", "process_id", id, "process_state", status.State.String())
 	}
 	err := p.processes.Stop(ctx, id)
 	if err == nil || errors.Is(err, ErrProcessStale) {
@@ -193,7 +197,7 @@ func (p *ProcessControl) Disconnected(ctx context.Context) error {
 
 // Serve has one sender and one receiver, one in-flight command, no offline queue.
 // Heartbeats/renewal continue while process operations use their finite budgets.
-func (p *ProcessControl) Serve(ctx context.Context, s *grpctransport.Session, b *TransportBootstrap, renew <-chan time.Time) error {
+func (p *ProcessControl) Serve(ctx context.Context, s *grpctransport.Session, b *TransportBootstrap, renew <-chan time.Time) (serveErr error) {
 	if !p.gate.TryLock() {
 		return ErrProcessBusy
 	}
@@ -241,6 +245,17 @@ func (p *ProcessControl) Serve(ctx context.Context, s *grpctransport.Session, b 
 	var accepted uint64
 	active := ""
 	handle := ""
+	stage := "control"
+	var turn <-chan turnObservation
+	if p.processes.logger != nil {
+		w := s.Welcome()
+		defer func() {
+			p.processes.logger.Info("agentd control stream ended", "connection_epoch", w.ConnectionEpoch,
+				"stage", stage, "failed", serveErr != nil, "turn_observation_active", turn != nil,
+				"transport_reason", s.FailureReason(),
+				"last_accepted_sequence", accepted, "last_produced_sequence", output)
+		}()
+	}
 	send := func(f *agentdv1.Envelope) error {
 		w := s.Welcome()
 		mid, err := primitives.NewID(time.Now())
@@ -321,7 +336,6 @@ func (p *ProcessControl) Serve(ctx context.Context, s *grpctransport.Session, b 
 	busy := false
 	renewalPending := false
 	renewalDue := false
-	var turn <-chan turnObservation
 	rotate := func() error {
 		if err := send(&agentdv1.Envelope{Body: &agentdv1.Envelope_Rotation{Rotation: &agentdv1.Rotation{Kind: agentdv1.Rotation_REQUEST}}}); err != nil {
 			return err
@@ -337,6 +351,7 @@ func (p *ProcessControl) Serve(ctx context.Context, s *grpctransport.Session, b 
 	for {
 		select {
 		case <-ctx.Done():
+			stage = "control_context_done"
 			// No more commands are admitted by this loop. Cancel pending work
 			// before stopping; the wire has a separate, bounded reporting grace.
 			cancel()
@@ -376,6 +391,7 @@ func (p *ProcessControl) Serve(ctx context.Context, s *grpctransport.Session, b 
 			timer.Stop()
 			return ctx.Err()
 		case err := <-recvErr:
+			stage = "frame_receive"
 			return err
 		case <-renew:
 			renewalDue = true
@@ -389,14 +405,20 @@ func (p *ProcessControl) Serve(ctx context.Context, s *grpctransport.Session, b 
 				turn = nil
 				continue
 			}
-			if observation.err != nil || send(observation.frame) != nil {
-				return ErrControl
+			if observation.err != nil {
+				stage = "turn_observation"
+				return observation.err
+			}
+			if err := send(observation.frame); err != nil {
+				stage = "turn_event_send"
+				return err
 			}
 		case out := <-captures:
 			if out.err != nil {
 				if errors.Is(out.err, io.EOF) {
 					continue
 				}
+				stage = "output_capture"
 				return out.err
 			}
 			schema := control.Capability + "/stdout"
@@ -415,6 +437,7 @@ func (p *ProcessControl) Serve(ctx context.Context, s *grpctransport.Session, b 
 			}
 		case <-tick.C:
 			if err := heartbeat(); err != nil {
+				stage = "heartbeat_send"
 				return err
 			}
 		case f := <-frames:
@@ -423,6 +446,7 @@ func (p *ProcessControl) Serve(ctx context.Context, s *grpctransport.Session, b 
 			}
 			accepted = f.Sequence
 			if f.GetRotation() != nil {
+				stage = "credential_rotation"
 				if !renewalPending || busy {
 					return control.ErrControl
 				}

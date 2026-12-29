@@ -113,9 +113,11 @@ Each subscription permits at most 1024 mapped item identities. Inline payloads
 obey the negotiated limit (at most 64 KiB), vendor JSONL frames are at most 64 KiB,
 and parsing is bounded to 16 nesting levels and 4096 members. Pulling applies a
 negotiated rate limit to **all** frames, including discarded ones; there is no
-background read-ahead queue beyond the bounded pipe reader. Each `Next` has a
-30-second maximum budget, narrowed by the caller context. Failure invalidates the
-protocol connection; the supervising caller must stop/reconcile the child.
+background read-ahead queue beyond the bounded pipe reader. A caller deadline
+bounds `Next`. Calls without a deadline use a 30-second fallback. Agentd uses the
+earlier of the authenticated EXECUTE deadline and the control stream deadline,
+including during quiet model or tool work. Failure invalidates the protocol
+connection, and the supervisor must stop or reconcile the child.
 
 Message completion checks a rolling hash without retaining the original text.
 Suppressed fragments suppress that message's completion rather than inventing a

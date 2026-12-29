@@ -1,8 +1,10 @@
 package codex
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"strings"
 	"sync"
@@ -105,10 +107,30 @@ type eventStream struct {
 	sequence     uint64
 	started, end bool
 	failed       error
+	failure      EventFailure
 	items        map[string]*eventItem
 	nextRead     time.Time
 	usage        *harness.UsagePayload
 	completion   *harness.ObservationPayload
+}
+
+// EventFailure contains only adapter-owned categories and counters. It describes
+// a broken observation stream, never the outcome of the underlying turn.
+type EventFailure struct {
+	Reason       string
+	FrameKind    string
+	FrameBytes   int
+	LastSequence uint64
+}
+
+// DescribeEventFailure returns details from a failed Next after it returns.
+func DescribeEventFailure(stream harness.HarnessEventStream) EventFailure {
+	if s, ok := stream.(*eventStream); ok {
+		s.gate.Lock()
+		defer s.gate.Unlock()
+		return s.failure
+	}
+	return EventFailure{}
 }
 
 func (*eventStream) String() string     { return "[restricted Codex events]" }
@@ -147,17 +169,40 @@ func (s *eventStream) Next(ctx context.Context) (event harness.HarnessEvent, err
 		return event, harness.ErrConflict
 	}
 	defer s.client.gate.Unlock()
-	// A stalled subscriber does not read ahead. A stalled vendor has a finite
-	// per-Next budget; caller deadlines can narrow it.
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
+	// A supervised turn supplies its authorized deadline. Quiet model/tool
+	// work can legitimately take longer than the fallback for unbounded callers.
+	if _, bounded := ctx.Deadline(); !bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+	}
+	failure := EventFailure{}
 	stop := context.AfterFunc(ctx, s.client.Close)
 	defer stop()
 	defer func() {
-		if ctx.Err() != nil {
+		switch ctx.Err() {
+		case context.DeadlineExceeded:
+			failure.Reason = "observation_deadline"
+			err = harness.ErrOutcomeUnknown
+		case context.Canceled:
+			failure.Reason = "observation_canceled"
 			err = harness.ErrOutcomeUnknown
 		}
 		if err != nil && err != io.EOF {
+			if failure.Reason == "" {
+				switch {
+				case errors.Is(err, harness.ErrProtocol):
+					failure.Reason = "protocol_rejected"
+				case errors.Is(err, harness.ErrUnsupported):
+					failure.Reason = "unsupported_event"
+				case errors.Is(err, harness.ErrStreamIntegrity):
+					failure.Reason = "stream_integrity"
+				default:
+					failure.Reason = "event_rejected"
+				}
+			}
+			failure.LastSequence = s.sequence
+			s.failure = failure
 			s.failed = err
 			s.client.Close()
 		}
@@ -191,11 +236,24 @@ func (s *eventStream) Next(ctx context.Context) (event harness.HarnessEvent, err
 		}
 		raw, readErr := s.client.readEventFrame()
 		s.reading.Store(false)
+		failure.FrameBytes = len(raw)
+		failure.FrameKind = ""
 		if readErr != nil {
+			switch {
+			case errors.Is(readErr, bufio.ErrBufferFull):
+				failure.Reason = "frame_too_large"
+			case errors.Is(readErr, io.EOF):
+				failure.Reason = "eof_before_terminal"
+			default:
+				failure.Reason = "protocol_read_failed"
+			}
 			clear(raw)
 			return event, harness.ErrStreamIntegrity // EOF without turn/completed is a gap.
 		}
 		event, err = s.normalize(ctx, raw)
+		if err != nil {
+			failure.FrameKind = eventFrameKind(raw)
+		}
 		clear(raw)
 		if err != nil || s.end {
 			if err == nil && event.Type == "" {
@@ -206,6 +264,25 @@ func (s *eventStream) Next(ctx context.Context) (event harness.HarnessEvent, err
 		if event.Type != "" {
 			return event, nil
 		}
+	}
+}
+
+// Classify a rejected frame without retaining any vendor-provided strings.
+func eventFrameKind(raw []byte) string {
+	f, err := object(raw)
+	if err != nil {
+		return "invalid_envelope"
+	}
+	if f["id"] != nil {
+		return "rpc_with_id"
+	}
+	switch field(f, "method") {
+	case "item/started", "item/completed", "item/agentMessage/delta",
+		"item/commandExecution/outputDelta", "item/mcpToolCall/progress",
+		"turn/started", "turn/completed", "thread/tokenUsage/updated", "error":
+		return field(f, "method")
+	default:
+		return "other_notification"
 	}
 }
 

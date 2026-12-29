@@ -3,6 +3,7 @@ package agentd
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"os/exec"
 	"slices"
 	"sync"
@@ -55,6 +56,7 @@ type Processes struct {
 	captureLimits  *agentdv1.Limits
 	sanitizer      OutputSanitizer
 	observation    processObservation
+	logger         *slog.Logger // Set by the supervisor before process work begins.
 }
 
 type child struct {
@@ -311,6 +313,13 @@ func (p *Processes) launch(ctx context.Context, key, mcp string) (primitives.ID,
 		go func() {
 			select {
 			case <-c.capture.failed:
+				c.capture.mu.Lock()
+				captureErr := c.capture.err
+				c.capture.mu.Unlock()
+				if p.logger != nil && captureErr != ErrOutputClosed {
+					// Capture stores only the package's closed errors.
+					p.logger.Warn("harness output capture requested termination", "process_id", c.id, "reason", captureErr.Error())
+				}
 				_ = c.signal(unix.SIGKILL)
 			case <-c.done:
 			}
@@ -362,6 +371,8 @@ func (c *child) reap() {
 			break
 		}
 	}
+	exitObservedAt := time.Now().UTC()
+	stopRequestedAtExit := c.stopRequested.Load()
 	c.owner.observation.publish(ProcessStatus{ProcessID: c.id, State: agentdv1.Heartbeat_STOPPING})
 	c.mu.Lock()
 	if err == nil {
@@ -426,6 +437,11 @@ func (c *child) reap() {
 		}
 	}
 	c.owner.observation.publish(s)
+	if c.owner.logger != nil {
+		c.owner.logger.Info("harness process reaped", "process_id", s.ProcessID, "process_state", s.State.String(),
+			"exit_observed", s.ExitObserved, "exit_code", s.ExitCode, "signal", s.Signal,
+			"exit_observed_at", exitObservedAt, "process_failure", s.Failure, "supervisor_stop_requested_at_exit", stopRequestedAtExit)
+	}
 	close(c.done)
 }
 func (c *child) signal(sig unix.Signal) error {

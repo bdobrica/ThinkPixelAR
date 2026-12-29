@@ -503,6 +503,9 @@ func TestRateExhaustionClosesBeforeWire(t *testing.T) {
 	if s.Send(frame(welcome)) == nil || ctx.Err() == nil || wire.sent != 2 {
 		t.Fatal("rate exhaustion did not close before delivery")
 	}
+	if s.FailureReason() != "send_rate" {
+		t.Fatal("missing bounded failure category")
+	}
 }
 func TestMutatingCommandsNeedStableOperationAndDeadline(t *testing.T) {
 	e := expectations()

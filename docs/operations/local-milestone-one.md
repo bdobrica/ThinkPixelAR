@@ -89,3 +89,24 @@ The second Execution mounts the verified restored claims on a new Sandbox.
 Agentd rechecks the file digest and resumes the exact Codex thread. AR issues
 a different gateway key for that Execution. Correlate gateway usage via the
 key's `execution_id` tag and the Execution ID shown by the CLI.
+
+## Diagnose an interrupted turn
+
+Follow the agentd Pod logs during each turn and retain them in operator storage
+before the Sandbox is deleted. Match the guest and controller logs by Execution,
+Attempt, Sandbox, and connection epoch.
+
+- `Codex event stream failed` gives the adapter failure category, the size and
+  category of a rejected frame, and the last mapped event and local handoff
+  sequence numbers. `Codex terminal event observed` records when agentd sees a
+  turn outcome before it sends the observation to AR.
+- `agentd control stream ended` gives the control stage and transport failure
+  category. The controller also logs locally rejected turn events and transport
+  faults.
+- `harness process reaped` gives the OS exit status or signal and whether the
+  supervisor had requested a stop. A nearby output capture message identifies
+  a capture-triggered kill.
+
+These logs contain no raw Codex payloads. Gateway request accounting establishes
+model activity. A successful Execution still requires a terminal turn
+observation and the STOP acknowledgement for its current Attempt.

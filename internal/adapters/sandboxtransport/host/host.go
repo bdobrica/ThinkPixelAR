@@ -407,7 +407,12 @@ func Open(ctx context.Context, path string, database config.Secret, kc config.Ku
 			logger.Info("agentd final stop observation", "sandbox_id", f.Binding.SandboxBindingId, "connection_epoch", f.ConnectionEpoch, "managed_process_stopped", string(f.GetObservation().Payload) == control.ShutdownStopped)
 		}
 		if h.demo != nil && f.GetObservation().GetPayloadSchema() == control.TurnEventSchema {
-			return h.demo.observe(ctx, f)
+			err := h.demo.observe(ctx, f)
+			if err != nil {
+				logger.Warn("agentd turn event rejected", "execution_id", f.Binding.ExecutionId, "attempt_id", f.Binding.AttemptId,
+					"sandbox_id", f.Binding.SandboxBindingId, "connection_epoch", f.ConnectionEpoch, "frame_sequence", f.Sequence)
+			}
+			return err
 		}
 		if h.demo != nil && f.GetObservation().GetPayloadSchema() == control.DemoExportSchema {
 			return h.demo.observeExport(ctx, f)
@@ -421,7 +426,17 @@ func Open(ctx context.Context, path string, database config.Secret, kc config.Ku
 	if h.demo != nil {
 		authorizer = waitForEvidence{h.demo, admission}
 	}
-	h.server, err = grpctransport.NewServer(grpctransport.ServerConfig{Certificate: serverCert, ServerName: c.ServerName, TrustDomain: c.TrustDomain, ClientRoots: roots, Authorizer: authorizer, Handle: handler.Serve, MaxConnections: 8})
+	handle := func(ctx context.Context, s *grpctransport.Session) error {
+		err := handler.Serve(ctx, s)
+		reason := s.FailureReason()
+		if err != nil || reason != "" && reason != "peer_closed" {
+			b := s.Welcome()
+			logger.Warn("agentd host stream ended", "execution_id", b.Binding.ExecutionId, "attempt_id", b.Binding.AttemptId,
+				"sandbox_id", b.Binding.SandboxBindingId, "connection_epoch", b.ConnectionEpoch, "transport_reason", reason)
+		}
+		return err
+	}
+	h.server, err = grpctransport.NewServer(grpctransport.ServerConfig{Certificate: serverCert, ServerName: c.ServerName, TrustDomain: c.TrustDomain, ClientRoots: roots, Authorizer: authorizer, Handle: handle, MaxConnections: 8})
 	if err != nil {
 		return nil, err
 	}

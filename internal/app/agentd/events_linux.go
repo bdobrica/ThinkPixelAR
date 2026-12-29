@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"strings"
+	"time"
 
 	agentdv1 "github.com/bdobrica/ThinkPixelAR/api/agentd/v1"
 	"github.com/bdobrica/ThinkPixelAR/internal/adapters/harness/codex"
@@ -45,6 +46,12 @@ func (p *Processes) turnObservations(ctx context.Context, f *agentdv1.Envelope, 
 	p.gate.Unlock()
 	go func() {
 		defer close(output)
+		if f.DeadlineUnixMs > 0 {
+			// The received command deadline can only narrow the control lifetime.
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithDeadline(ctx, time.UnixMilli(f.DeadlineUnixMs))
+			defer cancel()
+		}
 		deliver := func(o turnObservation) bool {
 			select {
 			case output <- o:
@@ -76,6 +83,7 @@ func (p *Processes) turnObservations(ctx context.Context, f *agentdv1.Envelope, 
 			return
 		}
 		defer stream.Close()
+		started := time.Now()
 		var sequence uint64
 		for {
 			event, e := stream.Next(ctx)
@@ -83,6 +91,12 @@ func (p *Processes) turnObservations(ctx context.Context, f *agentdv1.Envelope, 
 				return
 			}
 			if e != nil {
+				if p.logger != nil {
+					d := codex.DescribeEventFailure(stream)
+					p.logger.Warn("Codex event stream failed", "operation_id", f.OperationId, "process_id", c.id,
+						"connection_epoch", f.ConnectionEpoch, "reason", d.Reason, "frame_kind", d.FrameKind, "frame_bytes", d.FrameBytes,
+						"last_adapter_sequence", d.LastSequence, "last_offered_sequence", sequence, "elapsed_ms", time.Since(started).Milliseconds())
+				}
 				deliver(turnObservation{err: e})
 				return
 			}
@@ -93,6 +107,10 @@ func (p *Processes) turnObservations(ctx context.Context, f *agentdv1.Envelope, 
 				continue
 			}
 			sequence++
+			if p.logger != nil && (event.Type == harness.ExecutionCompletionObserved || event.Type == harness.ExecutionFailureObserved) {
+				p.logger.Info("Codex terminal event observed", "operation_id", f.OperationId, "process_id", c.id,
+					"connection_epoch", f.ConnectionEpoch, "event_type", event.Type, "turn_sequence", sequence)
+			}
 			raw, _ := json.Marshal(control.TurnEvent{Sequence: sequence, Type: event.Type, Payload: event.Content.Inline})
 			frame := &agentdv1.Envelope{OperationId: f.OperationId, RequestDigest: f.RequestDigest,
 				HarnessHandle: f.HarnessHandle, Body: &agentdv1.Envelope_Observation{Observation: &agentdv1.Observation{
