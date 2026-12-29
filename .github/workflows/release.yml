@@ -1,0 +1,255 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release or RC tag to publish (e.g. v0.1.0-rc.1)'
+        required: true
+        type: string
+      push:
+        description: 'Push multi-arch image to quay.io/bdobrica/thinkpixelar'
+        required: false
+        default: true
+        type: boolean
+
+# No job writes repository state or receives elevated GitHub token permissions.
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash --noprofile --norc -euo pipefail {0}
+
+env:
+  IMAGE_REPOSITORY: quay.io/bdobrica/thinkpixelar
+  IMAGE_PLATFORMS: linux/amd64,linux/arm64
+
+jobs:
+  verify:
+    name: Baseline verification
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GOCACHE: ${{ runner.temp }}/thinkpixelar-${{ github.run_id }}-${{ github.run_attempt }}/go-build
+      GOMODCACHE: ${{ runner.temp }}/thinkpixelar-${{ github.run_id }}-${{ github.run_attempt }}/go-mod
+      TMPDIR: ${{ runner.temp }}/thinkpixelar-${{ github.run_id }}-${{ github.run_attempt }}/tmp
+      npm_config_cache: ${{ runner.temp }}/thinkpixelar-${{ github.run_id }}-${{ github.run_attempt }}/npm
+    steps:
+      - name: Check out source
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Set up pinned Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: .go-version
+          cache: false
+
+      - name: Set up pinned Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24.11.1
+          package-manager-cache: false
+
+      - name: Create isolated temporary directories
+        run: mkdir -p "$GOCACHE" "$GOMODCACHE" "$TMPDIR" "$npm_config_cache"
+
+      - name: Install Protobuf compiler (exact upstream version checked by generation gate)
+        run: sudo apt-get update && sudo apt-get install --yes protobuf-compiler
+
+      - name: Install locked build dependencies
+        run: make deps
+
+      - name: Run full baseline verification
+        run: make verify
+
+  service-image:
+    name: Service image smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out source
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Build and smoke-test service image
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            release_tag="$INPUT_TAG"
+          else
+            release_tag="$REF_NAME"
+          fi
+          if ! [[ "$release_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid release tag: ${release_tag} (expected semver vX.Y.Z or vX.Y.Z-rc.N)" >&2
+            exit 1
+          fi
+          make image-smoke VERSION="$release_tag" REVISION="$GITHUB_SHA"
+
+  postgres-migrations:
+    name: PostgreSQL migration from empty
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GOCACHE: ${{ runner.temp }}/thinkpixelar-pg-${{ github.run_id }}-${{ github.run_attempt }}/go-build
+      GOMODCACHE: ${{ runner.temp }}/thinkpixelar-pg-${{ github.run_id }}-${{ github.run_attempt }}/go-mod
+      TMPDIR: ${{ runner.temp }}/thinkpixelar-pg-${{ github.run_id }}-${{ github.run_attempt }}/tmp
+    steps:
+      - name: Check out source
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Set up pinned Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: .go-version
+          cache: false
+
+      - name: Create isolated temporary directories
+        run: mkdir -p "$GOCACHE" "$GOMODCACHE" "$TMPDIR"
+
+      - name: Test migrations on pinned PostgreSQL
+        run: make test-db-migrations
+
+      - name: Test transaction rollbacks on pinned PostgreSQL
+        run: make test-db-transactions
+
+      - name: Test repository tenant isolation on pinned PostgreSQL
+        run: make test-db-tenant-isolation
+
+      - name: Test persistence concurrency invariants on pinned PostgreSQL
+        run: make test-db-concurrency
+
+      - name: Test restart-safe persistence replay on pinned PostgreSQL
+        run: make test-db-restart-replay
+
+      - name: Stop PostgreSQL
+        if: always()
+        run: docker compose down --volumes
+
+  publish:
+    name: Publish multi-arch control-plane image to Quay.io
+    needs: [verify, service-image, postgres-migrations]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Check out source
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Resolve and validate release metadata
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PUSH: ${{ inputs.push }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            release_tag="$INPUT_TAG"
+            should_push="$INPUT_PUSH"
+          else
+            release_tag="$REF_NAME"
+            should_push="true"
+          fi
+          if ! [[ "$release_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid release tag: ${release_tag} (expected semver vX.Y.Z or vX.Y.Z-rc.N)" >&2
+            exit 1
+          fi
+          short_sha="${GITHUB_SHA:0:12}"
+          created="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          is_prerelease="false"
+          if [[ "$release_tag" == *-* ]]; then
+            is_prerelease="true"
+          fi
+          {
+            echo "release_tag=${release_tag}"
+            echo "short_sha=${short_sha}"
+            echo "created=${created}"
+            echo "is_prerelease=${is_prerelease}"
+            echo "should_push=${should_push}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Log in to Quay.io
+        if: steps.meta.outputs.should_push == 'true'
+        env:
+          QUAY_USERNAME: ${{ secrets.QUAY_USERNAME }}
+          QUAY_PASSWORD: ${{ secrets.QUAY_PASSWORD }}
+        run: |
+          if [ -z "$QUAY_USERNAME" ] || [ -z "$QUAY_PASSWORD" ]; then
+            echo "QUAY_USERNAME and QUAY_PASSWORD secrets must be configured to publish images" >&2
+            exit 1
+          fi
+          printf '%s' "$QUAY_PASSWORD" | docker login quay.io --username "$QUAY_USERNAME" --password-stdin
+
+      - name: Set up multi-arch Buildx builder
+        run: |
+          docker buildx create --name thinkpixelar-release --driver docker-container --use
+          docker buildx inspect --bootstrap
+
+      - name: Build and publish multi-arch image
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
+          SHORT_SHA: ${{ steps.meta.outputs.short_sha }}
+          CREATED: ${{ steps.meta.outputs.created }}
+          IS_PRERELEASE: ${{ steps.meta.outputs.is_prerelease }}
+          SHOULD_PUSH: ${{ steps.meta.outputs.should_push }}
+        run: |
+          metadata_file="${RUNNER_TEMP}/thinkpixelar-build-metadata.json"
+          args=(
+            --pull
+            --platform "${IMAGE_PLATFORMS}"
+            --provenance=false
+            --build-arg "VERSION=${RELEASE_TAG}"
+            --build-arg "REVISION=${GITHUB_SHA}"
+            --label "org.opencontainers.image.created=${CREATED}"
+            --label "org.opencontainers.image.version=${RELEASE_TAG}"
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}"
+            --label "org.opencontainers.image.source=https://github.com/bdobrica/ThinkPixelAR"
+            --label "org.opencontainers.image.licenses=Apache-2.0"
+            --tag "${IMAGE_REPOSITORY}:${RELEASE_TAG}"
+            --tag "${IMAGE_REPOSITORY}:sha-${SHORT_SHA}"
+            --metadata-file "${metadata_file}"
+          )
+          if [ "$IS_PRERELEASE" = "false" ]; then
+            args+=(--tag "${IMAGE_REPOSITORY}:latest")
+          fi
+          if [ "$SHOULD_PUSH" = "true" ]; then
+            args+=(--push)
+          else
+            args+=(--output "type=oci,dest=${RUNNER_TEMP}/thinkpixelar.oci.tar")
+          fi
+          docker buildx build "${args[@]}" .
+
+          digest="$(jq -r '."containerimage.digest"' "${metadata_file}")"
+          {
+            echo "### ThinkPixelAR control-plane image"
+            echo ""
+            echo "- **Repository**: \`${IMAGE_REPOSITORY}\`"
+            echo "- **Version**: \`${RELEASE_TAG}\`"
+            echo "- **Revision**: \`${GITHUB_SHA}\`"
+            echo "- **Platforms**: \`${IMAGE_PLATFORMS}\`"
+            echo "- **Pushed**: \`${SHOULD_PUSH}\`"
+            echo "- **Immutable digest**: \`${IMAGE_REPOSITORY}@${digest}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Clean up builder and registry credentials
+        if: always()
+        run: |
+          docker logout quay.io >/dev/null 2>&1 || true
+          docker buildx rm thinkpixelar-release >/dev/null 2>&1 || true

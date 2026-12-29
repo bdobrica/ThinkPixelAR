@@ -90,6 +90,12 @@ replicas.
 Build the baseline service container with `make image`. Run `make image-smoke`
 to verify that it starts as a non-root process with a read-only filesystem and
 answers `/livez`. Override the local tag with `IMAGE=registry/name:tag`.
+To build or publish a multi-arch (`linux/amd64,linux/arm64`) release candidate
+control-plane image to `quay.io/bdobrica/thinkpixelar`, push a semver tag such
+as `v0.1.0-rc.1` (or run the `Release` GitHub Actions workflow manually with
+`QUAY_USERNAME` and `QUAY_PASSWORD` secrets configured), or run
+`make image-release VERSION=v0.1.0-rc.1 REVISION=$(git rev-parse HEAD)` (add
+`PUSH=1` after `docker login quay.io` to push directly).
 Build the distinct sandbox-supervisor baseline with `make agentd-image` and
 smoke-test it with `make agentd-image-smoke`; override its tag with
 `AGENTD_IMAGE=registry/name:tag`. This image contains only `thinkpixel-agentd`,

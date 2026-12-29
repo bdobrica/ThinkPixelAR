@@ -9,11 +9,15 @@ GOVULNCHECK_VERSION := v1.7.0
 STATICCHECK := $(GO) run honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION)
 GOVULNCHECK := $(GO) run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
 BUILD_DIR ?= .cache/bin
+VERSION ?= development
+REVISION ?= unknown
 IMAGE ?= thinkpixelar:development
+RELEASE_IMAGE ?= quay.io/bdobrica/thinkpixelar:$(VERSION)
+PLATFORMS ?= linux/amd64,linux/arm64
 AGENTD_IMAGE ?= thinkpixel-agentd:development
 CODEX_IMAGE ?= thinkpixel-codex:development
 
-.PHONY: help deps db-up db-down migrate test-db-migrations test-db-transactions test-db-tenant-isolation test-db-concurrency test-db-restart-replay generate fmt fmt-check vet lint static test test-unit test-race vulnerability license hygiene hygiene-test versions-check build image image-smoke agentd-image agentd-image-smoke openapi-check verify baseline-verify
+.PHONY: help deps db-up db-down migrate test-db-migrations test-db-transactions test-db-tenant-isolation test-db-concurrency test-db-restart-replay generate fmt fmt-check vet lint static test test-unit test-race vulnerability license hygiene hygiene-test versions-check build image image-smoke image-release agentd-image agentd-image-smoke openapi-check verify baseline-verify
 
 help: ## Show the supported developer commands.
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "%-16s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -93,15 +97,28 @@ versions-check: ## Validate the tested toolchain and immutable component pins.
 
 build: ## Build the service binary with reproducible path metadata.
 	mkdir -p $(BUILD_DIR)
-	CGO_ENABLED=0 $(GO) build -trimpath -buildvcs=false -o $(BUILD_DIR)/thinkpixelar ./cmd/thinkpixelar
+	CGO_ENABLED=0 $(GO) build -trimpath -buildvcs=false -ldflags="-X main.version=$(VERSION)" -o $(BUILD_DIR)/thinkpixelar ./cmd/thinkpixelar
 	CGO_ENABLED=0 $(GO) build -trimpath -buildvcs=false -o $(BUILD_DIR)/thinkpixel-agentd ./cmd/thinkpixel-agentd
 	CGO_ENABLED=0 $(GO) build -trimpath -buildvcs=false -o $(BUILD_DIR)/migrate ./cmd/migrate
 
 image: ## Build the pinned, non-root thinkpixelar service image.
-	$(DOCKER) build --pull --tag $(IMAGE) .
+	$(DOCKER) build --pull --build-arg VERSION=$(VERSION) --build-arg REVISION=$(REVISION) --tag $(IMAGE) .
 
 image-smoke: image ## Run the service image as non-root with a read-only filesystem.
 	DOCKER="$(DOCKER)" IMAGE="$(IMAGE)" sh ./scripts/smoke-thinkpixelar-image.sh
+
+image-release: ## Build multi-arch thinkpixelar OCI image (set PUSH=1 to push RELEASE_IMAGE).
+	@mkdir -p $(BUILD_DIR)
+	@if [ "$${PUSH:-0}" = "1" ]; then \
+		$(DOCKER) buildx build --pull --platform $(PLATFORMS) --provenance=false \
+			--build-arg VERSION=$(VERSION) --build-arg REVISION=$(REVISION) \
+			--tag $(RELEASE_IMAGE) --metadata-file $(BUILD_DIR)/thinkpixelar-image-metadata.json --push . ; \
+	else \
+		$(DOCKER) buildx build --pull --platform $(PLATFORMS) --provenance=false \
+			--build-arg VERSION=$(VERSION) --build-arg REVISION=$(REVISION) \
+			--tag $(RELEASE_IMAGE) --metadata-file $(BUILD_DIR)/thinkpixelar-image-metadata.json \
+			--output type=oci,dest=$(BUILD_DIR)/thinkpixelar.oci.tar . ; \
+	fi
 
 agentd-image: ## Build the distinct pinned, non-root sandbox supervisor image.
 	$(DOCKER) build --pull --file Dockerfile.agentd --tag $(AGENTD_IMAGE) .
