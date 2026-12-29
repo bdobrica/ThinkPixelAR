@@ -23,9 +23,23 @@ func TestStructuredHarnessChild(t *testing.T) {
 	syscall.Exit(0)
 }
 
+func shortUnixSocketPath(t *testing.T, root, name string) string {
+	t.Helper()
+	socket := filepath.Join(root, name)
+	if len(socket) < 96 {
+		return socket
+	}
+	dir, err := os.MkdirTemp("/tmp", "tp-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return filepath.Join(dir, name)
+}
+
 func TestStructuredHarnessLifecycle(t *testing.T) {
 	p, root := processFixture(t, "ignore")
-	socket := filepath.Join(root, "h.sock")
+	socket := shortUnixSocketPath(t, root, "h.sock")
 	p.config.Argv = []string{p.config.Argv[0], "-test.run=^TestStructuredHarnessChild$", "structured-fixture", socket}
 	p.config.StopGraceMS = 1000
 	p.commandBytes = 1024

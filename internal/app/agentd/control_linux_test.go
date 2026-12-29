@@ -13,7 +13,6 @@ import (
 	"github.com/bdobrica/ThinkPixelAR/test/harnessfixture"
 	"google.golang.org/protobuf/proto"
 	"net"
-	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
@@ -99,7 +98,7 @@ func authenticatedProcessControlExchange(t *testing.T, thread bool, turns ...boo
 	b.config.Endpoint = "https://localhost:" + strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)
 	b.config.Capabilities = append(b.config.Capabilities, control.Capability)
 	p, root := processFixture(t, "ignore")
-	socket := filepath.Join(root, "transport.sock")
+	socket := shortUnixSocketPath(t, root, "t.sock")
 	p.config.Argv = []string{p.config.Argv[0], "-test.run=^TestStructuredHarnessChild$", "structured-fixture", socket}
 	p.captureLimits = protocol.HardLimits()
 	p.sanitizer = func(_ OutputSource, raw []byte) ([]byte, error) { return harnessfixture.Sanitize(raw) }

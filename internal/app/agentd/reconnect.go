@@ -117,7 +117,7 @@ func runConnections(ctx context.Context, b *TransportBootstrap, h ConnectionHook
 			select {
 			case <-ctx.Done():
 				timer.Stop()
-				return ctx.Err()
+				return nil
 			case <-timer.C:
 			}
 			continue

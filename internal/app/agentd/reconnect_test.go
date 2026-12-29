@@ -274,3 +274,22 @@ func TestAmbiguousHandshakeNeverReplaysBootstrap(t *testing.T) {
 		t.Fatal("retry failed", err)
 	}
 }
+
+func TestPreHelloCancelExitsCleanly(t *testing.T) {
+	b, err := decodeTransport(transportFixture(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	h := ConnectionHooks{Check: denyFrame, Serve: func(context.Context, *grpctransport.Session, *TransportBootstrap, <-chan time.Time) error {
+		return ErrConfig
+	}, Disconnected: func(context.Context) error { return nil }}
+	err = runConnections(ctx, b, h, func(_ context.Context, _ grpctransport.ClientConfig) (*grpctransport.Session, error) {
+		cancel()
+		return nil, grpctransport.ErrBeforeHello
+	})
+	if err != nil {
+		t.Fatalf("pre-Hello cancellation returned error: %v", err)
+	}
+}

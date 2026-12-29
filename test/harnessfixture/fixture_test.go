@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -12,6 +13,14 @@ import (
 
 func TestAdapterCancellation(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "stall.sock")
+	if len(path) >= 96 {
+		dir, err := os.MkdirTemp("/tmp", "tp-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(dir) })
+		path = filepath.Join(dir, "stall.sock")
+	}
 	l, err := net.Listen("unix", path)
 	if err != nil {
 		t.Fatal(err)
