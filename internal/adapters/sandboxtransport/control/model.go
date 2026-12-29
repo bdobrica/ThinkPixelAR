@@ -17,7 +17,7 @@ const MCPCapability = "execution-mcp-key.v1"
 const modelKeyBytes = len("sk-") + 32
 
 var (
-	modelKey = regexp.MustCompile(`^sk-[a-f0-9]{32}$`)
+	modelKey = regexp.MustCompile(`^sk-(budget-)?[a-f0-9]{32}$`)
 	mcpToken = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
 )
 

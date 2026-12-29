@@ -70,6 +70,23 @@ func TestSequenceReplayAndGaps(t *testing.T) {
 	}
 }
 
+func TestModelStartAcceptsBudgetedGatewayKey(t *testing.T) {
+	f := validCommand()
+	f.GetCommand().Kind = agentdv1.Command_START
+	f.GetCommand().PayloadSchema = ModelCapability
+	f.GetCommand().Payload = []byte("sk-budget-0123456789abcdef0123456789abcdef")
+	f.RequestDigest = ModelStartDigest("configured", f.HarnessHandle, f.GetCommand().Payload)
+	if err := Command(f, "configured"); err != nil {
+		t.Fatal("budgeted model-only START rejected:", err)
+	}
+
+	f.GetCommand().Payload = f.GetCommand().Payload[:len(f.GetCommand().Payload)-1]
+	f.RequestDigest = ModelStartDigest("configured", f.HarnessHandle, f.GetCommand().Payload)
+	if Command(f, "configured") == nil {
+		t.Fatal("model-only START accepted a truncated budgeted key")
+	}
+}
+
 func TestMCPStartBindsBothCredentials(t *testing.T) {
 	f := validCommand()
 	f.GetCommand().Kind = agentdv1.Command_START

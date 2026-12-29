@@ -177,7 +177,10 @@ ADR-0050. No Protobuf field or generated artifact changes.
 ## Optional execution credentials
 
 Credential-bearing START commands use negotiated payload schemas. The
-`execution-model-key.v1` payload carries only the model gateway key.
+`execution-model-key.v1` carries a gateway key with the `sk-` or
+`sk-budget-` prefix and a 32-character lowercase hexadecimal suffix.
+Budgeted executions require a controller and guest that accept the budgeted
+key format.
 `execution-mcp-key.v1` additionally carries a separate MCP bearer. Its payload
 concatenates the 35-byte model key and 43-byte base64url MCP bearer. The START
 digest covers the payload schema, configuration digest, handle and both
