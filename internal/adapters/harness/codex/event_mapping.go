@@ -145,7 +145,7 @@ func (s *eventStream) normalize(ctx context.Context, raw []byte) (harness.Harnes
 		return none, harness.ErrStreamIntegrity
 	}
 	switch method {
-	case "account/rateLimits/updated", "remoteControl/status/changed", "configWarning", "warning", "skills/changed", "mcpServer/startupStatus/updated", "thread/status/changed":
+	case "account/rateLimits/updated", "remoteControl/status/changed", "configWarning", "warning", "deprecationNotice", "skills/changed", "mcpServer/startupStatus/updated", "thread/status/changed", "thread/name/updated":
 		return none, nil // No diagnostics or vendor status becomes authority.
 	case "turn/started", "turn/completed":
 		if !keys(p, "threadId turn") || field(p, "threadId") != s.client.threadID {
@@ -188,7 +188,8 @@ func (s *eventStream) normalize(ctx context.Context, raw []byte) (harness.Harnes
 		}
 		return none, nil
 	case "item/reasoning/textDelta", "item/reasoning/summaryTextDelta", "item/reasoning/summaryPartAdded",
-		"item/plan/delta", "turn/plan/updated", "turn/diff/updated", "item/fileChange/outputDelta":
+		"item/plan/delta", "turn/plan/updated", "turn/diff/updated", "item/fileChange/outputDelta",
+		"item/commandExecution/terminalInteraction":
 		return none, nil // No content policy, ID allocation or output for private data.
 	case "item/started", "item/completed":
 		return s.item(ctx, p, method == "item/completed")
@@ -201,12 +202,15 @@ func (s *eventStream) normalize(ctx context.Context, raw []byte) (harness.Harnes
 			return none, harness.ErrStreamIntegrity
 		}
 		var text string
-		if string(p["delta"]) == "null" || json.Unmarshal(p["delta"], &text) != nil || !eventText(text) {
+		if string(p["delta"]) == "null" || json.Unmarshal(p["delta"], &text) != nil || !utf8.ValidString(text) {
 			return none, harness.ErrProtocol
 		}
 		if method == "item/agentMessage/delta" {
 			if item.kind != "agentMessage" {
 				return none, harness.ErrStreamIntegrity
+			}
+			if !eventText(text) {
+				return none, harness.ErrProtocol
 			}
 			return s.messageDelta(ctx, item, text)
 		}

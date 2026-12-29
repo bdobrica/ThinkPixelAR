@@ -101,3 +101,30 @@ func TestStartupComparisonUsesConfigurationFields(t *testing.T) {
 		t.Fatal("changed lifetime accepted")
 	}
 }
+
+func TestConfigRoundTripsRestorePin(t *testing.T) {
+	c, err := DecodeConfig(fixture(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Binding.SessionGeneration = 2
+	c.Capabilities = append(c.Capabilities, "codex-thread.v1", "codex-turn.v1", "execution-model-key.v1")
+	c.RequiredCapabilities = append(c.RequiredCapabilities, "codex-thread.v1", "codex-turn.v1", "execution-model-key.v1")
+	c.ModelEndpoint = "https://gateway.example.invalid:8443/v1"
+	c.Restore = &RestorePin{
+		ThreadID:        "01950000-0000-7000-8000-000000000099",
+		RolloutSHA256:   strings.Repeat("a", 64),
+		WorkspaceDigest: "sha256:" + strings.Repeat("b", 64),
+	}
+	raw, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := DecodeConfig(raw)
+	if err != nil {
+		t.Fatalf("restore config rejected after marshal: %v", err)
+	}
+	if got.Restore == nil || *got.Restore != *c.Restore {
+		t.Fatalf("restore pin mismatch: got %+v want %+v", got.Restore, c.Restore)
+	}
+}

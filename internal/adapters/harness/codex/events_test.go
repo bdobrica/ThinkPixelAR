@@ -100,7 +100,9 @@ func TestEventMapping(t *testing.T) {
 		deltaNotification("item/agentMessage/delta", "msg", "secret-canary") +
 		itemNotification("agentMessage", "msg", true, map[string]any{"text": "hello secret-canary", "phase": "final_answer"}) +
 		processStart + processStart + // exact lifecycle replay does not allocate again
-		deltaNotification("item/commandExecution/outputDelta", "cmd", "secret-canary") +
+		deltaNotification("item/commandExecution/outputDelta", "cmd", "\x1b[32msecret-canary\x1b[0m") +
+		notification("item/commandExecution/terminalInteraction", map[string]any{"threadId": testThreadID, "turnId": testTurnID, "itemId": "cmd", "processId": "1", "stdin": "secret-canary"}) +
+		notification("thread/name/updated", map[string]any{"threadId": testThreadID, "threadName": "secret-canary"}) +
 		processEnd + processEnd +
 		itemNotification("mcpToolCall", "tool", false, map[string]any{"status": "inProgress", "arguments": map[string]string{"token": "secret-canary"}}) +
 		itemNotification("mcpToolCall", "tool", true, map[string]any{"status": "failed", "error": map[string]string{"message": "secret-canary"}}) +

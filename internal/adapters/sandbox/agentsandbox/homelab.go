@@ -8,12 +8,14 @@ import (
 	"maps"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bdobrica/ThinkPixelAR/internal/ports/sandbox"
 	v1 "k8s.io/api/core/v1"
 	nodev1 "k8s.io/api/node/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
@@ -123,9 +125,35 @@ func (v *HomelabVerifier) Verify(ctx context.Context, b sandbox.Binding, pod *v1
 	if v.check(b, pod, e, time.Now()) != nil {
 		return sandbox.ErrIntegrity
 	}
-	obj, err := v.client.Resource(schema.GroupVersionResource{Version: "v1", Resource: "nodes"}).Get(ctx, v.pin.Node, metav1.GetOptions{})
+	var (
+		nodeObj, classObj *unstructured.Unstructured
+		nodeErr, classErr error
+	)
+	liveObjs := make([]*unstructured.Unstructured, len(e.LiveObjects))
+	liveErrs := make([]error, len(e.LiveObjects))
+	var wg sync.WaitGroup
+	wg.Add(2 + len(e.LiveObjects))
+	go func() {
+		defer wg.Done()
+		nodeObj, nodeErr = v.client.Resource(schema.GroupVersionResource{Version: "v1", Resource: "nodes"}).Get(ctx, v.pin.Node, metav1.GetOptions{})
+	}()
+	go func() {
+		defer wg.Done()
+		classObj, classErr = v.client.Resource(schema.GroupVersionResource{Group: "node.k8s.io", Version: "v1", Resource: "runtimeclasses"}).Get(ctx, *pod.Spec.RuntimeClassName, metav1.GetOptions{})
+	}()
+	for i, ref := range e.LiveObjects {
+		go func(i int, ref HomelabObject) {
+			defer wg.Done()
+			group := ""
+			if ref.Resource == "networkpolicies" {
+				group = "networking.k8s.io"
+			}
+			liveObjs[i], liveErrs[i] = v.client.Resource(schema.GroupVersionResource{Group: group, Version: "v1", Resource: ref.Resource}).Namespace(ref.Namespace).Get(ctx, ref.Name, metav1.GetOptions{})
+		}(i, ref)
+	}
+	wg.Wait()
 	var node v1.Node
-	if err != nil || runtime.DefaultUnstructuredConverter.FromUnstructured(obj.Object, &node) != nil || string(node.UID) != v.pin.NodeUID || node.DeletionTimestamp != nil || node.Status.NodeInfo.Architecture != "arm64" {
+	if nodeErr != nil || runtime.DefaultUnstructuredConverter.FromUnstructured(nodeObj.Object, &node) != nil || string(node.UID) != v.pin.NodeUID || node.DeletionTimestamp != nil || node.Status.NodeInfo.Architecture != "arm64" {
 		return sandbox.ErrIntegrity
 	}
 	ready := false
@@ -137,9 +165,8 @@ func (v *HomelabVerifier) Verify(ctx context.Context, b sandbox.Binding, pod *v1
 	if !ready {
 		return sandbox.ErrIntegrity
 	}
-	obj, err = v.client.Resource(schema.GroupVersionResource{Group: "node.k8s.io", Version: "v1", Resource: "runtimeclasses"}).Get(ctx, *pod.Spec.RuntimeClassName, metav1.GetOptions{})
 	var class nodev1.RuntimeClass
-	if err != nil || runtime.DefaultUnstructuredConverter.FromUnstructured(obj.Object, &class) != nil || string(class.UID) != v.pin.RuntimeClassUID || class.DeletionTimestamp != nil || class.Handler != e.Handler {
+	if classErr != nil || runtime.DefaultUnstructuredConverter.FromUnstructured(classObj.Object, &class) != nil || string(class.UID) != v.pin.RuntimeClassUID || class.DeletionTimestamp != nil || class.Handler != e.Handler {
 		return sandbox.ErrIntegrity
 	}
 	if class.Overhead == nil || class.Overhead.PodFixed.Cpu().MilliValue() != 250 || class.Overhead.PodFixed.Memory().Value() != 2415919104 {
@@ -147,12 +174,8 @@ func (v *HomelabVerifier) Verify(ctx context.Context, b sandbox.Binding, pod *v1
 	}
 	claims := map[string]*v1.PersistentVolumeClaim{}
 	volumes := map[string]*v1.PersistentVolume{}
-	for _, ref := range e.LiveObjects {
-		group := ""
-		if ref.Resource == "networkpolicies" {
-			group = "networking.k8s.io"
-		}
-		obj, err = v.client.Resource(schema.GroupVersionResource{Group: group, Version: "v1", Resource: ref.Resource}).Namespace(ref.Namespace).Get(ctx, ref.Name, metav1.GetOptions{})
+	for i, ref := range e.LiveObjects {
+		obj, err := liveObjs[i], liveErrs[i]
 		if err != nil || string(obj.GetUID()) != ref.UID || obj.GetResourceVersion() != ref.ResourceVersion || obj.GetDeletionTimestamp() != nil {
 			return sandbox.ErrIntegrity
 		}

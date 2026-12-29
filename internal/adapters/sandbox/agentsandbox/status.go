@@ -6,6 +6,7 @@ import (
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/bdobrica/ThinkPixelAR/internal/ports/sandbox"
 	"github.com/bdobrica/ThinkPixelAR/internal/primitives"
@@ -95,24 +96,47 @@ func (p *KubernetesAgentSandboxProvider) Get(ctx context.Context, tenant, id pri
 	}
 	result.State, result.Reason = translateState(sb, pod)
 	if result.State == sandbox.Ready {
-		if err := p.checkCapabilities(ctx, b.Request); err != nil {
-			return sandbox.Status{State: sandbox.Unknown}, err
+		var (
+			capErr, netErr error
+			effective      sandbox.EffectiveFacts
+			verifyErr      error
+			hasVerify      = p.verify != nil && pod != nil && b.ProviderReference != ""
+		)
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			capErr = p.checkCapabilities(ctx, b.Request)
+		}()
+		go func() {
+			defer wg.Done()
+			netErr = p.checkNetwork(ctx, b.Request)
+		}()
+		if hasVerify {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				effective, verifyErr = p.verify(ctx, b, pod.DeepCopy())
+			}()
 		}
-		if err := p.checkNetwork(ctx, b.Request); err != nil {
-			return sandbox.Status{State: sandbox.Unknown}, err
+		wg.Wait()
+		if capErr != nil {
+			return sandbox.Status{State: sandbox.Unknown}, capErr
+		}
+		if netErr != nil {
+			return sandbox.Status{State: sandbox.Unknown}, netErr
 		}
 		expected, e := p.resolve(ctx, b.Request)
 		if e != nil || expected.PodTemplate.ObjectMeta.Annotations[capabilityAnnotation] != p.capabilityDigest || !apiequality.Semantic.DeepEqual(expected, sb.Spec.SandboxBlueprint) {
 			return sandbox.Status{State: sandbox.Unknown}, sandbox.ErrIntegrity
 		}
-		if p.verify == nil || pod == nil || b.ProviderReference == "" {
+		if !hasVerify {
 			result.State = sandbox.Unknown
 			result.Reason = "EFFECTIVE_STATE_UNVERIFIED"
+		} else if verifyErr != nil || !effective.Verified {
+			return sandbox.Status{State: sandbox.Unknown}, sandbox.ErrIntegrity
 		} else {
-			result.Effective, e = p.verify(ctx, b, pod.DeepCopy())
-			if e != nil || !result.Effective.Verified {
-				return sandbox.Status{State: sandbox.Unknown}, sandbox.ErrIntegrity
-			}
+			result.Effective = effective
 		}
 	}
 	result.Handle.State = result.State

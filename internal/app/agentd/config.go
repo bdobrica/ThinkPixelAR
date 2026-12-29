@@ -61,7 +61,9 @@ type Config struct {
 // RestorePin names no path and carries no vendor content or credential. The
 // supervisor only reads the fixed restore files on the verified state mount.
 type RestorePin struct {
-	ThreadID, RolloutSHA256, WorkspaceDigest string
+	ThreadID        string `json:"thread_id"`
+	RolloutSHA256   string `json:"rollout_sha256"`
+	WorkspaceDigest string `json:"workspace_digest"`
 }
 
 // DecodeConfig rejects duplicate keys, unknown fields, trailing values, nulls

@@ -58,7 +58,10 @@ func (c *Client) StartTurn(ctx context.Context, operation, inputID primitives.ID
 	}()
 	request, _ := json.Marshal(map[string]any{"id": 3, "method": "turn/start", "params": map[string]any{
 		"threadId": c.threadID, "input": []any{map[string]any{"type": "text", "text": text}},
-		"cwd": c.threadCWD, "approvalPolicy": "never", "sandboxPolicy": map[string]any{"type": "readOnly", "networkAccess": false},
+		// Kata, Pod security, read-only rootfs, RuntimeDefault seccomp and
+		// NetworkPolicy enforce isolation externally; Codex 0.180.0's nested
+		// bwrap sandbox cannot run under RuntimeDefault seccomp (EPERM on unshare).
+		"cwd": c.threadCWD, "approvalPolicy": "never", "sandboxPolicy": map[string]any{"type": "externalSandbox", "networkAccess": "restricted"},
 	}})
 	request = append(request, '\n')
 	defer clear(request)

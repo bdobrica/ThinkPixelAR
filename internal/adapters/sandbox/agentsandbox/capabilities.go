@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bdobrica/ThinkPixelAR/internal/ports/sandbox"
@@ -73,30 +74,60 @@ func NewCapabilityDiscovery(api rest.Interface, client dynamic.Interface, pin Di
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		fail := sandbox.Capabilities{}
-		var version struct {
-			GitVersion string `json:"gitVersion"`
-		}
-		if err := discoveryJSON(ctx, api, "/version", &version); err != nil {
-			return fail, err
-		}
-		if version.GitVersion != pin.ServerVersion {
-			return fail, sandbox.ErrUnsupported
-		}
-		for _, required := range []struct {
+		var (
+			version struct {
+				GitVersion string `json:"gitVersion"`
+			}
+			versionErr error
+			lists      [2]metav1.APIResourceList
+			listErrs   [2]error
+			crd, u     *unstructured.Unstructured
+			crdErr     error
+			depErr     error
+		)
+		required := [2]struct {
 			path, group string
 			resources   map[string][]string
 		}{
 			{"/apis/agents.x-k8s.io/v1beta1", "agents.x-k8s.io/v1beta1", map[string][]string{"sandboxes": {"get", "create", "patch", "delete"}}},
 			{"/api/v1", "v1", map[string][]string{"pods": {"get"}, "persistentvolumeclaims": {"get"}, "persistentvolumes": {"get"}}},
-		} {
-			var list metav1.APIResourceList
-			if err := discoveryJSON(ctx, api, required.path, &list); err != nil {
-				return fail, err
+		}
+		var wg sync.WaitGroup
+		wg.Add(5)
+		go func() {
+			defer wg.Done()
+			versionErr = discoveryJSON(ctx, api, "/version", &version)
+		}()
+		for i := range required {
+			go func(i int) {
+				defer wg.Done()
+				listErrs[i] = discoveryJSON(ctx, api, required[i].path, &lists[i])
+			}(i)
+		}
+		go func() {
+			defer wg.Done()
+			crd, crdErr = client.Resource(schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"}).Get(ctx, "sandboxes.agents.x-k8s.io", metav1.GetOptions{})
+		}()
+		go func() {
+			defer wg.Done()
+			u, depErr = client.Resource(schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}).Namespace(pin.ControllerNamespace).Get(ctx, pin.ControllerName, metav1.GetOptions{})
+		}()
+		wg.Wait()
+		if versionErr != nil {
+			return fail, versionErr
+		}
+		if version.GitVersion != pin.ServerVersion {
+			return fail, sandbox.ErrUnsupported
+		}
+		for i, req := range required {
+			if listErrs[i] != nil {
+				return fail, listErrs[i]
 			}
-			if list.GroupVersion != required.group {
+			list := lists[i]
+			if list.GroupVersion != req.group {
 				return fail, sandbox.ErrUnsupported
 			}
-			for name, verbs := range required.resources {
+			for name, verbs := range req.resources {
 				found := 0
 				for _, resource := range list.APIResources {
 					if resource.Name == name {
@@ -122,9 +153,8 @@ func NewCapabilityDiscovery(api rest.Interface, client dynamic.Interface, pin Di
 				}
 			}
 		}
-		crd, err := client.Resource(schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"}).Get(ctx, "sandboxes.agents.x-k8s.io", metav1.GetOptions{})
-		if err != nil {
-			return fail, providerError(err)
+		if crdErr != nil {
+			return fail, providerError(crdErr)
 		}
 		stored, found, e := unstructured.NestedStringSlice(crd.Object, "status", "storedVersions")
 		conditions, _, _ := unstructured.NestedSlice(crd.Object, "status", "conditions")
@@ -141,9 +171,8 @@ func NewCapabilityDiscovery(api rest.Interface, client dynamic.Interface, pin Di
 		if err != nil || crd.GetUID() == "" || crd.GetDeletionTimestamp() != nil || sandbox.Digest(raw) != pin.CRDSpecDigest {
 			return fail, sandbox.ErrUnsupported
 		}
-		u, err := client.Resource(schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}).Namespace(pin.ControllerNamespace).Get(ctx, pin.ControllerName, metav1.GetOptions{})
-		if err != nil {
-			return fail, providerError(err)
+		if depErr != nil {
+			return fail, providerError(depErr)
 		}
 		dep := &appsv1.Deployment{}
 		if runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, dep) != nil || dep.UID == "" || dep.DeletionTimestamp != nil || dep.Status.ObservedGeneration != dep.Generation || dep.Spec.Replicas == nil || *dep.Spec.Replicas < 1 || dep.Status.Replicas != *dep.Spec.Replicas || dep.Status.AvailableReplicas != *dep.Spec.Replicas || dep.Status.UpdatedReplicas != *dep.Spec.Replicas || dep.Name != pin.ControllerName || dep.Namespace != pin.ControllerNamespace || len(dep.Spec.Template.Spec.Containers) != 1 || dep.Spec.Template.Spec.Containers[0].Image != controllerImage {

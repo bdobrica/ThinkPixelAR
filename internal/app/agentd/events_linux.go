@@ -68,7 +68,8 @@ func (p *Processes) turnObservations(ctx context.Context, f *agentdv1.Envelope, 
 		stream, err := c.codex.Events(handle, operation, harness.Capabilities{
 			harness.StructuredEvents: harness.Supported, harness.Streaming: harness.Supported,
 			harness.UsageObservation: harness.Supported, harness.StructuredProcessEvents: harness.Supported,
-		}, harness.AdapterLimits{EventBytes: control.MaxTurnEventBytes, EventsPerSecond: 16, BufferedEvents: 1},
+			harness.StructuredToolEvents: harness.Supported,
+		}, harness.AdapterLimits{EventBytes: control.MaxTurnEventBytes, EventsPerSecond: 256, BufferedEvents: 1},
 			modelDisclosure{key: c.modelKey, tail: map[primitives.ID]string{}})
 		if err != nil {
 			deliver(turnObservation{err: err})

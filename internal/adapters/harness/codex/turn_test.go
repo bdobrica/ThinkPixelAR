@@ -63,11 +63,11 @@ func TestStartTurn(t *testing.T) {
 						Input    []struct{ Type, Text string }
 						Sandbox  struct {
 							Type    string
-							Network bool `json:"networkAccess"`
+							Network string `json:"networkAccess"`
 						} `json:"sandboxPolicy"`
 					}
 				}
-				if json.Unmarshal(line, &request) != nil || request.ID != 3 || request.Method != "turn/start" || request.Params.ThreadID != testThreadID || request.Params.CWD != "/workspace" || request.Params.Approval != "never" || request.Params.Sandbox.Type != "readOnly" || request.Params.Sandbox.Network || len(request.Params.Input) != 1 || request.Params.Input[0].Type != "text" || request.Params.Input[0].Text != "unicode λ\n\"prompt\"" {
+				if json.Unmarshal(line, &request) != nil || request.ID != 3 || request.Method != "turn/start" || request.Params.ThreadID != testThreadID || request.Params.CWD != "/workspace" || request.Params.Approval != "never" || request.Params.Sandbox.Type != "externalSandbox" || request.Params.Sandbox.Network != "restricted" || len(request.Params.Input) != 1 || request.Params.Input[0].Type != "text" || request.Params.Input[0].Text != "unicode λ\n\"prompt\"" {
 					t.Error("input/policy mapping changed")
 				}
 				_, _ = io.WriteString(output, response)
