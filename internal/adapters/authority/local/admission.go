@@ -37,7 +37,7 @@ func (a *Authority) AdmitInTransaction(ctx context.Context, repos persistence.Re
 }
 
 func (a *Authority) admit(ctx context.Context, c authority.Caller, r authority.Request, transact func(func(context.Context, persistence.Repositories) error) error) (grant authority.Grant, resultErr error) {
-	ctx, finish := a.observe(ctx, "admit")
+	_, finish := a.observe(ctx, "admit")
 	defer func() { finish(resultErr, "") }()
 	var g authority.Grant
 	if !validID(string(c.TenantID)) || !digestPattern.MatchString(c.PrincipalDigest) || !validID(string(r.SessionID)) || !digestPattern.MatchString(r.KeyDigest) || !digestPattern.MatchString(r.RequestDigest) || r.Generation == 0 || r.Generation > math.MaxInt64 || r.SessionVersion > math.MaxInt64 || !subset(r.Capabilities, []string{"shell", "process", "fork"}) || len(r.Profile) > 128 || len(r.Network) > 128 || len(r.Architecture) > 16 || (len(a.config.Tenants) > 0 && !slices.Contains(a.config.Tenants, string(c.TenantID))) || (len(a.config.Principals) > 0 && !slices.Contains(a.config.Principals, c.PrincipalDigest)) {

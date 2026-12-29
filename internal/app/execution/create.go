@@ -27,11 +27,11 @@ import (
 
 var (
 	ErrInvalid     = errors.New("invalid Execution request")
-	ErrNotFound    = errors.New("Session unavailable")
-	ErrConflict    = errors.New("Execution admission conflict")
+	ErrNotFound    = errors.New("session unavailable")
+	ErrConflict    = errors.New("execution admission conflict")
 	ErrUnsupported = errors.New("unsupported authority reference")
-	ErrDenied      = errors.New("Execution admission denied")
-	ErrUnavailable = errors.New("Execution creation unavailable")
+	ErrDenied      = errors.New("execution admission denied")
+	ErrUnavailable = errors.New("execution creation unavailable")
 	keyPattern     = regexp.MustCompile(`^[A-Za-z0-9._~-]{16,128}$`)
 	digestPattern  = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 )
@@ -190,7 +190,8 @@ func (c *Creator) Create(ctx context.Context, caller Caller, sid primitives.ID, 
 			if err != nil {
 				return err
 			}
-			grantRaw, err := json.Marshal(g)
+			var grantRaw []byte
+			grantRaw, err = json.Marshal(g)
 			if err != nil || g.Mode != authority.LocalMode || g.Issuer != authority.LocalIssuer || stored.State != "ACTIVE" || stored.SessionID != sid || !bytes.Equal(stored.Snapshot, grantRaw) || stored.Digest != sandbox.Digest(grantRaw) {
 				return ErrDenied
 			}

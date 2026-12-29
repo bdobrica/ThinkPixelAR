@@ -64,7 +64,7 @@ See the [repository alignment contract](ALIGNMENT.md), [system context](docs/arc
 Run the [local Session creation demo](cmd/thinkpixelar/README.md#demo-001-create-and-replay-a-session)
 to create and replay a durable `PROVISIONING` Session through the compiled API.
 
-Development uses the exact Go version in `.go-version` (currently `1.26.7`).
+Development uses the exact Go version in `.go-version` (currently `1.26.12`).
 The package scaffold follows the domain, application, port, and adapter
 boundaries in `PLAN.md`. Install the pinned OpenAPI tooling
 with `make deps` and install `protoc 3.21.12` (the distro `protobuf-compiler`

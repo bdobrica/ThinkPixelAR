@@ -111,7 +111,7 @@ func TestEmptyWorkspaceReconciliation(t *testing.T) {
 		}
 		return c, s
 	}
-	c, s := compose()
+	c, _ := compose()
 	if ready, e := c.Reconcile(ctx, r); e != nil || ready || pod == nil {
 		t.Fatal(ready, e)
 	}
@@ -134,7 +134,7 @@ func TestEmptyWorkspaceReconciliation(t *testing.T) {
 		}
 	}
 	// A competing reconciliation reuses the same consumer while claims are pending.
-	c, s = compose()
+	c, s := compose()
 	if ready, e := c.Reconcile(ctx, r); e != nil || ready || creates != 1 {
 		t.Fatal(ready, e, creates)
 	}

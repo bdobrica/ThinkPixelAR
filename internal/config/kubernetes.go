@@ -8,7 +8,7 @@ import (
 
 const (
 	DefaultKubernetesQPS   float32 = 50
-	DefaultKubernetesBurst         = 100
+	DefaultKubernetesBurst int     = 100
 
 	EnvKubernetesMode       = "THINKPIXELAR_KUBERNETES_MODE"
 	EnvKubernetesKubeconfig = "THINKPIXELAR_KUBERNETES_KUBECONFIG"

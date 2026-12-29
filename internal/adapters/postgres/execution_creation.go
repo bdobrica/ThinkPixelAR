@@ -32,7 +32,7 @@ func (r *executionRepository) GetInput(ctx context.Context, id primitives.ID) (s
 		return "", "", wrap("read Execution input", err)
 	}
 	if sandbox.Digest(input) != digest {
-		return "", "", errors.New("Execution input integrity mismatch")
+		return "", "", errors.New("execution input integrity mismatch")
 	}
 	return string(input), digest, nil
 }

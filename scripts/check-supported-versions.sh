@@ -26,7 +26,7 @@ actual_npm=$(npm --version)
 [ "$actual_node" = "v$node_pin" ] || fail "Node.js $node_pin required; found $actual_node"
 [ "$actual_npm" = "$npm_pin" ] || fail "npm $npm_pin required; found $actual_npm"
 
-builder='golang:1.26.7-alpine3.23@sha256:b17af760035fc2f338eed92d448a6c67f2d45438844fc6c60678fa5f99e44b57'
+builder='golang:1.26.12-alpine3.24@sha256:331a6c8bb44067c328e5bf9b1dece056b1583432ece8f14fd160166c12fc98ef'
 runtime='gcr.io/distroless/static-debian13:nonroot@sha256:1c2c046bc09ed40fad370b599a0b1ae7987f55b01e247cf27a7c27cd97e5bbc7'
 postgres='postgres:18.6-alpine3.24@sha256:d3e1620b530c944afa6e887d22eb899824da68e19c52024bf98f5220c88a65b2'
 

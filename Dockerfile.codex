@@ -13,7 +13,7 @@ ADD --checksum=sha256:e8bf862489d767f387807ddfd3b1c2c5fd51ecfba38d9fc432a35c83b9
 
 FROM codex-${TARGETARCH} AS codex-release
 
-FROM --platform=$BUILDPLATFORM golang:1.26.7-alpine3.23@sha256:b17af760035fc2f338eed92d448a6c67f2d45438844fc6c60678fa5f99e44b57 AS build
+FROM --platform=$BUILDPLATFORM golang:1.26.12-alpine3.24@sha256:331a6c8bb44067c328e5bf9b1dece056b1583432ece8f14fd160166c12fc98ef AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download

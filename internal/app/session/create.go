@@ -20,10 +20,10 @@ import (
 
 var (
 	ErrInvalid     = errors.New("invalid Session creation request")
-	ErrForbidden   = errors.New("Session access denied")
+	ErrForbidden   = errors.New("session access denied")
 	ErrUnsupported = errors.New("unsupported Session source or runtime")
 	ErrConflict    = errors.New("idempotency key conflict")
-	ErrUnavailable = errors.New("Session creation unavailable")
+	ErrUnavailable = errors.New("session creation unavailable")
 	keyPattern     = regexp.MustCompile(`^[A-Za-z0-9._~-]{16,128}$`)
 	idPattern      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
 	digestPattern  = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)

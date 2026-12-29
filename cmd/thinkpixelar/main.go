@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"log/slog"
 	"net"
 	"os"
 	"os/signal"
@@ -25,13 +24,13 @@ var version = "development"
 
 func main() {
 	logger := telemetry.NewJSONLogger(os.Stderr, telemetry.LogOptions{})
-	if err := run(logger); err != nil {
+	if err := run(); err != nil {
 		logger.Error("service stopped", "error", err)
 		os.Exit(1)
 	}
 }
 
-func run(logger *slog.Logger) error {
+func run() error {
 	cfg, err := config.Load(config.Options{})
 	if err != nil {
 		return err
@@ -40,7 +39,7 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	logger = telemetry.NewJSONLogger(os.Stderr, telemetry.LogOptions{Level: level, Secrets: cfg.Secrets()})
+	logger := telemetry.NewJSONLogger(os.Stderr, telemetry.LogOptions{Level: level, Secrets: cfg.Secrets()})
 	authenticate, err := httpadapter.NewLocalAuthentication(cfg, clock.UTC{})
 	if err != nil {
 		return err
