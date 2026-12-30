@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -31,6 +32,8 @@ type governedAuthorityConfig struct {
 	Endpoint, ServerName, CA, Certificate, Key string
 	WorkerID, SubjectID                        primitives.ID
 	ToolCredentialDirectory                    string
+	TGControlEndpoint                          string
+	TGControlTokenFile                         string
 	MaxRunSeconds, ToolCalls                   uint64
 }
 
@@ -57,10 +60,14 @@ type governedAuthorityRun struct {
 }
 
 func openGovernedAuthority(c governedAuthorityConfig, resolution sessionruntimes.Resolution, profile runtimeprofile.Profile, tenant primitives.ID, requestTimeout, heartbeatInterval time.Duration) (*governedAuthority, error) {
-	dir, dirErr := os.Lstat(c.ToolCredentialDirectory)
-	if _, err := primitives.ParseID(string(c.SubjectID)); err != nil ||
-		c.ToolCalls > 0 && (!filepath.IsAbs(c.ToolCredentialDirectory) || dirErr != nil || !dir.IsDir() || dir.Mode().Perm() != 0700) || c.MaxRunSeconds == 0 {
+	if _, err := primitives.ParseID(string(c.SubjectID)); err != nil || c.MaxRunSeconds == 0 {
 		return nil, errRuntimeConfig
+	}
+	if c.ToolCalls > 0 && c.TGControlEndpoint == "" {
+		dir, dirErr := os.Lstat(c.ToolCredentialDirectory)
+		if !filepath.IsAbs(c.ToolCredentialDirectory) || dirErr != nil || !dir.IsDir() || dir.Mode().Perm() != 0700 {
+			return nil, errRuntimeConfig
+		}
 	}
 	read := func(path string, private bool) ([]byte, error) {
 		stat, err := os.Lstat(path)
@@ -288,6 +295,9 @@ func (r *governedAuthorityRun) finish(ctx context.Context, success bool) error {
 // provisioner. AR never starts provisioning code or supplies its environment.
 func (r *governedAuthorityRun) toolCredential(ctx context.Context) ([]byte, func() error, error) {
 	c := r.owner.config
+	if c.TGControlEndpoint != "" {
+		return r.toolCredentialViaTG(ctx)
+	}
 	dir := filepath.Join(c.ToolCredentialDirectory, string(r.bound.Scope.AttemptID))
 	if err := os.Mkdir(dir, 0700); err != nil {
 		return nil, nil, errRuntimeConfig
@@ -325,4 +335,68 @@ func (r *governedAuthorityRun) toolCredential(ctx context.Context) ([]byte, func
 		case <-tick.C:
 		}
 	}
+}
+
+func (r *governedAuthorityRun) toolCredentialViaTG(ctx context.Context) ([]byte, func() error, error) {
+	c := r.owner.config
+	var authToken string
+	if c.TGControlTokenFile != "" {
+		raw, err := os.ReadFile(c.TGControlTokenFile)
+		if err != nil {
+			return nil, nil, errRuntimeConfig
+		}
+		authToken = strings.TrimSpace(string(raw))
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"tenant_id":     string(r.owner.tenant),
+		"subject":       string(c.SubjectID),
+		"agent_id":      string(r.claim.AgentID),
+		"agent_version": r.claim.VersionDigest,
+		"run_id":        string(r.claim.RunID),
+		"workload_id":   string(r.claim.WorkerID),
+		"expires_at":    r.grant.ExpiresAt.UTC(),
+	})
+	endpoint := strings.TrimSuffix(c.TGControlEndpoint, "/")
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint+"/v1/trusted/run-bindings", bytes.NewReader(payload))
+	if err != nil {
+		return nil, nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if authToken != "" {
+		req.Header.Set("Authorization", "Bearer "+authToken)
+	}
+	client := &http.Client{Timeout: 15 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
+		return nil, nil, errRuntimeConfig
+	}
+	var out struct {
+		Token string `json:"token"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&out); err != nil || !control.ValidMCPToken([]byte(out.Token)) {
+		return nil, nil, errRuntimeConfig
+	}
+	runID := string(r.claim.RunID)
+	retire := func() error {
+		delCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		delReq, err := http.NewRequestWithContext(delCtx, http.MethodDelete, endpoint+"/v1/trusted/run-bindings/"+runID, nil)
+		if err != nil {
+			return err
+		}
+		if authToken != "" {
+			delReq.Header.Set("Authorization", "Bearer "+authToken)
+		}
+		delResp, err := client.Do(delReq)
+		if err != nil {
+			return err
+		}
+		_ = delResp.Body.Close()
+		return nil
+	}
+	return []byte(out.Token), retire, nil
 }
