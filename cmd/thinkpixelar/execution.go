@@ -61,7 +61,7 @@ func (w *runtimeWorker) runExecution(ctx context.Context, h *agentdhost.Host) {
 		return
 	}
 
-	checkpoint := w.checkpoints != nil && turn.ArtifactDigest != "" && turn.Scope.Generation == 1
+	checkpoint := w.checkpoints != nil && turn.ArtifactDigest != "" && turn.RestoreCheckpointID == ""
 	var restore *agentd.RestorePin
 	var turnErr error
 	var governed *governedAuthorityRun
@@ -73,7 +73,7 @@ func (w *runtimeWorker) runExecution(ctx context.Context, h *agentdhost.Host) {
 	turnCtx, cancelTurn := context.WithCancelCause(bounded)
 	defer cancelTurn(nil)
 	result := agentdhost.TurnResult{Reason: "RESTORE_REJECTED", Stopped: true}
-	if turn.Scope.Generation == 2 {
+	if turn.RestoreCheckpointID != "" {
 		restore, turnErr = w.checkpoints.restorePin(ctx, turn)
 	}
 	if turnErr == nil && w.governed != nil {
@@ -117,6 +117,9 @@ func (w *runtimeWorker) runExecution(ctx context.Context, h *agentdhost.Host) {
 				return w.store.RecordTurnEvent(ctx, turn.Scope, kind, payload, time.Now().UTC())
 			})
 	}
+	if turnErr != nil {
+		w.logger.Warn("runtime Turn failed", "execution_id", turn.Scope.ExecutionID, "reason", result.Reason, "error", turnErr)
+	}
 	final, stop := context.WithTimeout(context.WithoutCancel(ctx), w.settings.FinalizeTimeout.Duration())
 	defer stop()
 	grant := turn.Grant
@@ -140,10 +143,10 @@ func (w *runtimeWorker) runExecution(ctx context.Context, h *agentdhost.Host) {
 		w.logger.Warn("runtime Execution result commit pending", "execution_id", i.ExecutionID)
 	} else if keepForSuspend {
 		archiveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), w.settings.CheckpointTimeout.Duration())
-		err = w.checkpoints.publishAndSuspend(archiveCtx, turn, *result.Export)
+		err = w.checkpoints.publishCheckpoint(archiveCtx, turn, *result.Export)
 		cancel()
 		if err != nil {
-			w.logger.Warn("runtime checkpoint or suspend pending", "session_id", i.SessionID)
+			w.logger.Warn("runtime checkpoint publication pending", "session_id", i.SessionID, "error", err)
 			cleanup, stop := context.WithTimeout(context.Background(), w.settings.StorageTimeout.Duration())
 			_ = w.store.ScheduleComputeRelease(cleanup, turn.Scope, time.Now().UTC())
 			stop()

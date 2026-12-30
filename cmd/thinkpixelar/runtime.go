@@ -132,7 +132,14 @@ func openRuntime(ctx context.Context, path string, cfg config.Config, store *pos
 		if d.Artifact == nil {
 			return nil, errRuntimeConfig
 		}
-		archive, err = openRuntimeCheckpoints(*d.Checkpoint, profile.Platform.Architectures[0], db, store)
+		stager := &checkpointStager{
+			conn:         conn,
+			image:        spec.Image.Reference,
+			runtimeClass: d.RuntimeClass,
+			uid:          d.UserID,
+			gid:          d.GroupID,
+		}
+		archive, err = openRuntimeCheckpoints(*d.Checkpoint, profile.Platform.Architectures[0], db, store, stager)
 		if err != nil {
 			return nil, err
 		}
