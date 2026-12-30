@@ -30,7 +30,7 @@ RUN case "${TARGETARCH}" in amd64|arm64) ;; *) echo 'unsupported Codex architect
     && CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH}" \
     go build -trimpath -buildvcs=false -ldflags="-s -w" -o /out/${TARGETARCH}/thinkpixel-resume-probe ./cmd/thinkpixel-resume-probe
 
-FROM --platform=$BUILDPLATFORM alpine:3.23@sha256:85fe1e81d6758c208f3e1eed4338a1997e19d4be002d4dd32d3100c9a8c010a0 AS codex-unpack
+FROM --platform=$BUILDPLATFORM alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2 AS codex-unpack
 ARG TARGETARCH
 COPY --from=codex-release /codex.tar.gz /tmp/codex.tar.gz
 COPY --from=codex-release /codex-code-mode-host.tar.gz /tmp/codex-code-mode-host.tar.gz
@@ -50,8 +50,9 @@ ADD --chmod=0644 --checksum=sha256:d17f227e4df5da1600391338865ce0f3055211760a366
 ADD --chmod=0644 --checksum=sha256:9d71575ecfd9a843fc1677b0efb08053c6ba9fd686a0de1a6f5382fd3c220915 https://raw.githubusercontent.com/openai/codex/rust-v0.180.0/NOTICE /out/licenses/codex/NOTICE
 RUN chmod 0755 /out/licenses /out/licenses/codex
 
-FROM alpine:3.23@sha256:85fe1e81d6758c208f3e1eed4338a1997e19d4be002d4dd32d3100c9a8c010a0
-RUN apk add --no-cache bash=5.3.3-r1 git=2.52.1-r0 ca-certificates=20261020-r0 ripgrep=15.1.0-r0 \
+FROM alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
+RUN apk upgrade --no-cache \
+    && apk add --no-cache bash=5.3.3-r1 git=2.52.1-r0 ca-certificates=20261020-r0 ripgrep=15.1.0-r0 \
     && addgroup -g 65532 agent && adduser -D -H -u 65532 -G agent -h /tmp/home -s /bin/bash agent \
     && mkdir -p /workspace /state/codex /usr/share/thinkpixel \
     && chown 65532:65532 /workspace /state/codex \
