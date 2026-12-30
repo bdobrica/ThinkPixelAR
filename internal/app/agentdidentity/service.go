@@ -82,7 +82,9 @@ func (s *Service) issue(ctx context.Context, request transport.CredentialRequest
 		}
 	}
 	// Whole-second validity avoids subsecond certificate rounding widening a grant.
-	start := now.Truncate(time.Second)
+	// Backdate NotBefore by 10s to absorb cross-node and microVM clock skew
+	// without widening the total certificate lifetime or authority deadlines.
+	start := now.Add(-10 * time.Second).Truncate(time.Second)
 	end := start.Add(ttl)
 	for _, deadline := range []time.Time{grant.AuthorityDeadline, grant.AttemptDeadline} {
 		if deadline.Before(end) {
