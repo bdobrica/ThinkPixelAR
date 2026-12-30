@@ -132,12 +132,15 @@ func openRuntime(ctx context.Context, path string, cfg config.Config, store *pos
 		if d.Artifact == nil {
 			return nil, errRuntimeConfig
 		}
-		stager := &checkpointStager{
-			conn:         conn,
-			image:        spec.Image.Reference,
-			runtimeClass: d.RuntimeClass,
-			uid:          d.UserID,
-			gid:          d.GroupID,
+		stager, err := kubeworkspace.NewStateStager(conn.Client, kubeworkspace.StateStagerConfig{
+			Namespace:    conn.Namespace,
+			Image:        spec.Image.Reference,
+			RuntimeClass: d.RuntimeClass,
+			UID:          d.UserID,
+			GID:          d.GroupID,
+		})
+		if err != nil {
+			return nil, err
 		}
 		archive, err = openRuntimeCheckpoints(*d.Checkpoint, profile.Platform.Architectures[0], db, store, stager)
 		if err != nil {

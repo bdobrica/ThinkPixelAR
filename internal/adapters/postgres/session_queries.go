@@ -31,16 +31,16 @@ type SessionSummary struct {
 }
 
 type ExecutionSummary struct {
-	ExecutionID     string     `json:"execution_id"`
-	SessionID       string     `json:"session_id"`
-	Generation      uint64     `json:"generation"`
-	State           string     `json:"state"`
-	RunReference    string     `json:"run_reference,omitempty"`
-	SandboxID       string     `json:"sandbox_id,omitempty"`
-	ProviderRef     string     `json:"provider_reference,omitempty"`
-	SandboxState    string     `json:"sandbox_state,omitempty"`
-	CreatedAt       time.Time  `json:"created_at"`
-	TerminalAt      *time.Time `json:"terminal_at,omitempty"`
+	ExecutionID  string     `json:"execution_id"`
+	SessionID    string     `json:"session_id"`
+	Generation   uint64     `json:"generation"`
+	State        string     `json:"state"`
+	RunReference string     `json:"run_reference,omitempty"`
+	SandboxID    string     `json:"sandbox_id,omitempty"`
+	ProviderRef  string     `json:"provider_reference,omitempty"`
+	SandboxState string     `json:"sandbox_state,omitempty"`
+	CreatedAt    time.Time  `json:"created_at"`
+	TerminalAt   *time.Time `json:"terminal_at,omitempty"`
 }
 
 func (s *Store) ListSessions(ctx context.Context, tenantID primitives.ID, limit int) ([]SessionSummary, error) {
