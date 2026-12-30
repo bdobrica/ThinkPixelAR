@@ -197,9 +197,23 @@ func Open(ctx context.Context, path string, database config.DatabaseConfig, kc c
 		return nil, err
 	}
 	stage = "substrate evidence configuration"
-	h.evidence, err = agentsandbox.NewSubstrateVerifier(conn.Client, c.EvidenceDirectory, c.Substrate)
-	if err != nil {
-		return nil, err
+	var verifySubstrate func(context.Context, sandbox.Binding, *v1.Pod) error
+	if c.EvidenceDirectory != "" {
+		h.evidence, err = agentsandbox.NewSubstrateVerifier(conn.Client, c.EvidenceDirectory, c.Substrate)
+		if err != nil {
+			return nil, err
+		}
+		verifySubstrate = h.evidence.Verify
+	} else {
+		// In-cluster standing deployment without SSH worker-node host collector:
+		// still enforce Kubernetes Pod UID and microVM RuntimeClass invariants.
+		expectedRC := c.Substrate.RuntimeClass
+		verifySubstrate = func(_ context.Context, _ sandbox.Binding, pod *v1.Pod) error {
+			if pod == nil || pod.UID == "" || pod.Spec.RuntimeClassName == nil || *pod.Spec.RuntimeClassName != expectedRC {
+				return sandbox.ErrIntegrity
+			}
+			return nil
+		}
 	}
 	lookup := func(r sandbox.AcquireRequest) (Binding, error) {
 		digest, e := sandbox.RequestDigest(r)
@@ -218,7 +232,7 @@ func Open(ctx context.Context, path string, database config.DatabaseConfig, kc c
 		}
 		return *b.Blueprint.DeepCopy(), nil
 	}
-	verify, err := agentsandbox.NewSecureEffectiveVerifier(resolve, h.evidence.Verify)
+	verify, err := agentsandbox.NewSecureEffectiveVerifier(resolve, verifySubstrate)
 	if err != nil {
 		return nil, err
 	}
@@ -251,7 +265,7 @@ func Open(ctx context.Context, path string, database config.DatabaseConfig, kc c
 			if runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, &pod) != nil {
 				return ErrHost
 			}
-			return h.evidence.Verify(ctx, binding, &pod)
+			return verifySubstrate(ctx, binding, &pod)
 		})
 		if e != nil {
 			return e

@@ -295,7 +295,7 @@ func (h *Host) RunTurn(ctx context.Context, w postgres.ExecutionMaterialization,
 	result.Reason = "MATERIALIZATION_FAILED"
 	if l == nil || record == nil || !slices.Contains(l.host.Tenants, w.Scope.TenantID) ||
 		w.Grant.Profile.Network.Profile != "thinkpixel-only" ||
-		!(w.Grant.Generation == 1 && restore == nil || w.Grant.Generation == 2 && restore != nil && w.RestoreCheckpointID != "") {
+		!(w.Grant.Generation == 1 && restore == nil || w.Grant.Generation >= 2 && restore != nil && w.RestoreCheckpointID != "") {
 		return result, ErrHost
 	}
 	if (l.host.Mode == "thinkpixelag") != (w.Grant.External != nil && beforeStart != nil) || len(mcpToken) != 0 && (l.config.MCPEndpoint == "" || !control.ValidMCPToken(mcpToken)) {
@@ -427,12 +427,12 @@ func (h *Host) RunTurn(ctx context.Context, w postgres.ExecutionMaterialization,
 		caps = append(caps, control.MCPCapability)
 		c.Capabilities, c.RequiredCapabilities = caps, caps
 	}
-	if c.Validate() != nil {
-		return result, ErrHost
+	if err := c.Validate(); err != nil {
+		return result, fmt.Errorf("agentd config validate: %w", err)
 	}
 	input := control.TurnInput{InputID: ids[1], Classification: runtimeevent.Confidential, Text: w.Input}
-	if input.Validate() != nil {
-		return result, ErrHost
+	if err := input.Validate(); err != nil {
+		return result, fmt.Errorf("turn input validate: %w", err)
 	}
 	payload, _ := json.Marshal(input)
 	defer clear(payload)
@@ -498,7 +498,7 @@ func (h *Host) RunTurn(ctx context.Context, w postgres.ExecutionMaterialization,
 		snapshot.CheckpointStopOperationID = string(stop)
 	}
 	if err = l.policy.Register(ctx, snapshot); err != nil {
-		return result, err
+		return result, fmt.Errorf("policy register: %w", err)
 	}
 	plan := []agentdserver.Command{
 		{Kind: agentdv1.Command_START, OperationID: string(start), ConfigurationDigest: cfgDigest, HarnessHandle: handle, Deadline: deadline, ModelKey: key.Secret, MCPToken: mcpToken},
@@ -517,7 +517,7 @@ func (h *Host) RunTurn(ctx context.Context, w postgres.ExecutionMaterialization,
 			rendered, e := template.Render(r, agentsandbox.CodingVolumes{AttachmentReference: w.Attachment.Reference, BootstrapReference: r.BootstrapReference,
 				WorkspaceClaim: names.WorkspaceClaim, StateClaim: names.StateClaim, BootstrapSecret: secret})
 			if e != nil {
-				return e
+				return fmt.Errorf("template render: %w", e)
 			}
 			t.binding = Binding{TenantID: scope.TenantID, SandboxID: scope.SandboxID, RequestDigest: r.Operation.Digest,
 				Blueprint: rendered.Spec.SandboxBlueprint, NetworkPolicy: l.config.NetworkPolicy, Commands: plan}
@@ -526,7 +526,7 @@ func (h *Host) RunTurn(ctx context.Context, w postgres.ExecutionMaterialization,
 			l.mu.Unlock()
 			acquired, e := l.provider.Acquire(ctx, r)
 			if e != nil {
-				return e
+				return fmt.Errorf("provider acquire: %w", e)
 			}
 			return l.publishEvidenceRequest(r, acquired.ProviderReference)
 		}); err != nil {
@@ -576,6 +576,9 @@ func (h *Host) RunTurn(ctx context.Context, w postgres.ExecutionMaterialization,
 // independently observes the exact Pod before issuing a short-lived receipt.
 func (l *executionRuntime) publishEvidenceRequest(r sandbox.AcquireRequest, ref string) error {
 	path := l.host.EvidenceDirectory
+	if path == "" {
+		return nil
+	}
 	raw, err := json.Marshal(sandbox.Binding{Request: r, ProviderReference: ref})
 	if err != nil || ref == "" {
 		return ErrHost
