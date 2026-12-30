@@ -18,6 +18,7 @@ import (
 	"github.com/bdobrica/ThinkPixelAR/internal/primitives"
 	"github.com/bdobrica/ThinkPixelAR/internal/telemetry"
 	_ "github.com/jackc/pgx/v5/stdlib"
+	"go.opentelemetry.io/otel"
 )
 
 var version = "development"
@@ -47,13 +48,22 @@ func run() error {
 	if cfg.Authentication.Mode == config.AuthenticationLocal {
 		logger.Warn("local API authentication enabled for development/test only", "authentication_mode", config.AuthenticationLocal)
 	}
-	tracing, err := telemetry.NewTracing(telemetry.TraceOptions{ServiceName: "thinkpixelar", ServiceVersion: version, Environment: string(cfg.Environment), SetGlobal: true})
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	otel.SetErrorHandler(otel.ErrorHandlerFunc(func(error) { logger.Warn("OpenTelemetry reported an error") }))
+	tracing, err := telemetry.NewProcessTracing(ctx, telemetry.TraceOptions{
+		ServiceName: "thinkpixelar", ServiceVersion: version, Environment: string(cfg.Environment), SetGlobal: true,
+	})
 	if err != nil {
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	defer func() { _ = tracing.Shutdown(context.Background()) }()
+	defer func() {
+		shutdown, cancel := context.WithTimeout(context.Background(), cfg.HTTP.ShutdownTimeout.Duration())
+		defer cancel()
+		if err := tracing.Shutdown(shutdown); err != nil {
+			logger.Warn("trace shutdown incomplete")
+		}
+	}()
 	options := httpadapter.Options{
 		Config: cfg.HTTP, Clock: clock.UTC{}, Logger: logger, Tracer: tracing.Tracer("thinkpixelar/http"),
 		Metrics: telemetry.NewMetrics(), AuthenticateSession: authenticate,

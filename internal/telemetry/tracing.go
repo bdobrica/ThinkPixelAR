@@ -53,7 +53,7 @@ func NewTracing(options TraceOptions) (*Tracing, error) {
 		}
 		attributes = append(attributes, attribute.String("deployment.environment.name", options.Environment))
 	}
-	res, err := resource.Merge(resource.Default(), resource.NewSchemaless(attributes...))
+	res, err := resource.New(context.Background(), resource.WithTelemetrySDK(), resource.WithAttributes(attributes...))
 	if err != nil {
 		return nil, errors.New("initialize trace resource")
 	}

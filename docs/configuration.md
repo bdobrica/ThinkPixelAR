@@ -58,6 +58,23 @@ The example credential is illustrative only. Do not commit real credentials.
 Prefer injecting `THINKPIXELAR_DATABASE_URL` through the deployment's approved
 secret mechanism instead of placing it in a file.
 
+## Trace export
+
+AR creates W3C trace context by default. To export spans over OTLP/HTTP, set
+`OTEL_EXPORTER_OTLP_ENDPOINT=https://collector.example:4318` or set the full
+trace URL in `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`. The latter takes precedence.
+With neither endpoint configured, spans stay within the process. Use a trusted,
+access-controlled collector and inject any collector credentials through the
+standard OpenTelemetry exporter environment variables. Reserve HTTP for
+isolated transport. The SDK supports `OTEL_TRACES_SAMPLER` and
+`OTEL_TRACES_SAMPLER_ARG`. Set `OTEL_TRACES_SAMPLER=always_on` for a disposable
+trace qualification. [OTLP/HTTP exporter settings](https://pkg.go.dev/go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp@v1.48.0)
+
+The successful execution-create span is named
+`POST /v1/sessions/{session_id}/executions` and carries the opaque
+`thinkpixelar.execution.id` attribute. The response's `traceparent` identifies
+that server span. Configure trace retention and operator access at the backend.
+
 ## Process, HTTP, database, and authentication settings
 
 Every process setting supports both a JSON field in `THINKPIXELAR_CONFIG_FILE`

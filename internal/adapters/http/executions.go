@@ -12,6 +12,8 @@ import (
 	executions "github.com/bdobrica/ThinkPixelAR/internal/app/execution"
 	"github.com/bdobrica/ThinkPixelAR/internal/primitives"
 	canonical "github.com/cyberphone/json-canonicalization/go/src/webpki.org/jsoncanonicalizer"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 )
 
 func createExecution(creator *executions.Creator, authenticate SessionAuthentication) stdhttp.HandlerFunc {
@@ -112,6 +114,9 @@ func createExecution(creator *executions.Creator, authenticate SessionAuthentica
 			}
 			return
 		}
+		span := trace.SpanFromContext(r.Context())
+		span.SetName("POST /v1/sessions/{session_id}/executions")
+		span.SetAttributes(attribute.String("thinkpixelar.execution.id", string(result.View.ID)))
 		w.Header().Set("Location", "/v1/executions/"+string(result.View.ID))
 		if result.Replayed {
 			w.Header().Set("Idempotency-Replayed", "true")
