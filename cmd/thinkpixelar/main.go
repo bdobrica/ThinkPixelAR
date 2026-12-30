@@ -123,6 +123,9 @@ func run() error {
 		}
 		defer agentd.Close()
 	}
+	if worker != nil {
+		options.SessionLifecycle = &runtimeLifecycle{worker: worker, agentd: agentd}
+	}
 	server, err := httpadapter.NewServer(options)
 	if err != nil {
 		return err

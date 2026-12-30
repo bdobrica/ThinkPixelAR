@@ -53,6 +53,7 @@ type Options struct {
 	// Authority is the actual attached adapter, not a caller-selected mode.
 	Authority           authority.IdentityProvider
 	Sessions            *sessions.Creator
+	SessionLifecycle    SessionLifecycle
 	Executions          *executions.Creator
 	SessionEvents       *eventstream.Reader
 	ExecutionEvents     *eventstream.ExecutionReader
@@ -98,6 +99,10 @@ func NewServer(o Options) (*Server, error) {
 	mux.HandleFunc("POST /v1/executions/{execution_id}/signals", signalExecution(o.ExecutionSignals, o.AuthenticateSession))
 	mux.HandleFunc("GET /v1/executions/{execution_id}", getExecution(o.ExecutionReader, o.AuthenticateSession))
 	mux.HandleFunc("POST /v1/sessions/{session_id}/executions", createExecution(o.Executions, o.AuthenticateSession))
+	mux.HandleFunc("POST /v1/sessions/{session_id}/suspend", suspendSession(o.SessionLifecycle, o.AuthenticateSession))
+	mux.HandleFunc("POST /v1/sessions/{session_id}/resume", resumeSession(o.SessionLifecycle, o.AuthenticateSession))
+	mux.HandleFunc("GET /v1/sessions/{session_id}", getSession(o.SessionLifecycle, o.AuthenticateSession))
+	mux.HandleFunc("GET /v1/sessions", listSessions(o.SessionLifecycle, o.AuthenticateSession))
 	mux.HandleFunc("POST /v1/sessions", createSession(o.Sessions, o.AuthenticateSession))
 	mux.HandleFunc("GET /authorityz", func(w stdhttp.ResponseWriter, _ *stdhttp.Request) {
 		writeJSON(w, stdhttp.StatusOK, diagnostic)

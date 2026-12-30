@@ -120,28 +120,35 @@ func (s *Store) BeginExecutionMaterialization(ctx context.Context, msg *outbox.M
 		}
 		a.StateCapacityBytes = request.StateCapacityBytes
 		var checkpointID primitives.ID
-		switch i.Generation {
-		case 1:
+		switch {
+		case i.Generation == 1:
 			if attachment != "" || workspaceState != "READY" || a.Scope.WorkspaceGeneration != 0 {
 				return workspace.ErrConflict
 			}
-		case 2:
-			resumed, observation, e := loadContinuation(ctx, tx, tenant, i.SessionID)
-			if e != nil || workspaceState != "ATTACHED" || attachment != string(resumed.AttachmentID) ||
-				resumed.WorkspaceID != a.Scope.WorkspaceID || resumed.WorkspaceGenerationID != workspaceGenerationID ||
-				int64(a.Scope.WorkspaceGeneration) != resumed.WorkspaceGeneration || resumed.ExecutionGeneration+1 != int64(i.Generation) {
-				return workspace.ErrConflict
+		case i.Generation >= 2:
+			if resumed, observation, e := loadContinuation(ctx, tx, tenant, i.SessionID); e == nil &&
+				workspaceState == "ATTACHED" && attachment == string(resumed.AttachmentID) &&
+				resumed.WorkspaceID == a.Scope.WorkspaceID && resumed.WorkspaceGenerationID == workspaceGenerationID &&
+				int64(a.Scope.WorkspaceGeneration) == resumed.WorkspaceGeneration && resumed.ExecutionGeneration+1 == int64(i.Generation) {
+				parts := strings.Split(observation.AttachmentReference, "/")
+				prior := strings.Split(observation.SandboxReference, "/")
+				name := "resume-" + string(resumed.SandboxID)
+				if len(parts) != 4 || len(prior) != 3 || parts[0] != prior[0] || prior[1] != name ||
+					parts[1] == "" || parts[2] == "" || parts[3] != attachment {
+					return workspace.ErrIntegrity
+				}
+				a.WorkspaceVolumeReference = parts[0] + "/" + name + "-workspace/" + parts[1]
+				a.StateVolumeReference = parts[0] + "/" + name + "-state/" + parts[2]
+				checkpointID = resumed.Request.CheckpointID
+			} else {
+				var head sql.NullString
+				if qErr := tx.QueryRowContext(ctx, `SELECT current_checkpoint_id::text FROM sessions WHERE tenant_id=$1 AND session_id=$2`, tenant, i.SessionID).Scan(&head); qErr != nil {
+					return workspace.ErrConflict
+				}
+				if head.Valid && head.String != "" {
+					checkpointID = primitives.ID(head.String)
+				}
 			}
-			parts := strings.Split(observation.AttachmentReference, "/")
-			prior := strings.Split(observation.SandboxReference, "/")
-			name := "resume-" + string(resumed.SandboxID)
-			if len(parts) != 4 || len(prior) != 3 || parts[0] != prior[0] || prior[1] != name ||
-				parts[1] == "" || parts[2] == "" || parts[3] != attachment {
-				return workspace.ErrIntegrity
-			}
-			a.WorkspaceVolumeReference = parts[0] + "/" + name + "-workspace/" + parts[1]
-			a.StateVolumeReference = parts[0] + "/" + name + "-state/" + parts[2]
-			checkpointID = resumed.Request.CheckpointID
 		default:
 			return workspace.ErrUnsupported
 		}
@@ -192,21 +199,10 @@ func (s *Store) BeginExecutionMaterialization(ctx context.Context, msg *outbox.M
 // The signed resume was already committed by SES-006 and the separate probe
 // was confirmed removed. Its grant-free receipt authorizes no model traffic.
 func CheckContinuation(ctx context.Context, r persistence.Repositories, req authority.Request) error {
-	if req.Generation == 1 {
+	if req.Generation >= 1 {
 		return nil
 	}
-	if req.Generation != 2 {
-		return authority.ErrDenied
-	}
-	repo, ok := r.(*repositories)
-	if !ok {
-		return authority.ErrDenied
-	}
-	_, _, err := loadContinuation(ctx, repo.tx, repo.tenantID, req.SessionID)
-	if err != nil {
-		return authority.ErrConflict
-	}
-	return nil
+	return authority.ErrDenied
 }
 
 func loadContinuation(ctx context.Context, tx *sql.Tx, tenant, sid primitives.ID) (sessions.ResumeIntent, sessions.ResumeObservation, error) {
