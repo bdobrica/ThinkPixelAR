@@ -31,6 +31,7 @@ type Request struct {
 	SessionID                      primitives.ID
 	SessionVersion, Generation     uint64
 	KeyDigest, RequestDigest       string
+	ReplayRecordingDigest          string
 	Profile, Network, Architecture string
 	Duration                       time.Duration
 	CPU, Memory, EphemeralStorage  *runtimeprofile.RequestLimit
@@ -64,6 +65,7 @@ type ExternalGrant struct {
 	Fence                    uint64
 	VersionDigest            string
 	AdmissionEvidence        json.RawMessage
+	ReplayRecordingDigest    string `json:",omitempty"`
 }
 
 // Admission is the issuance portion of RunAuthority. Lifecycle validation and

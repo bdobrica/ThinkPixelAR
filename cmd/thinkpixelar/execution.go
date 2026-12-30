@@ -132,6 +132,7 @@ func (w *runtimeWorker) runExecution(ctx context.Context, h *agentdhost.Host) {
 				result.Reason = "GOVERNED_RUN_TERMINAL_UNCONFIRMED"
 			}
 			result.Completed = false
+			result.ReplayRecordingDigest = ""
 		}
 	} else if w.authority != nil && w.authority.Cancel(final, authority.Caller{TenantID: grant.TenantID, PrincipalDigest: grant.PrincipalDigest}, grant) != nil {
 		result.Completed = false
@@ -139,7 +140,7 @@ func (w *runtimeWorker) runExecution(ctx context.Context, h *agentdhost.Host) {
 	}
 	keepForSuspend := checkpoint && result.Export != nil && result.Completed && turnErr == nil
 	if err = w.store.FinishExecutionMaterialization(final, turn, result.Completed && turnErr == nil, result.Stopped, keepForSuspend, result.Reason, postgres.ExecutionMeasurements{Usage: result.Usage, ModelCostNanoUSD: result.ModelCostNanoUSD,
-		ToolCalls: result.ToolCalls, WorkspaceDigest: result.WorkspaceDigest}, time.Now().UTC()); err != nil {
+		ToolCalls: result.ToolCalls, WorkspaceDigest: result.WorkspaceDigest, ReplayRecordingDigest: result.ReplayRecordingDigest}, time.Now().UTC()); err != nil {
 		w.logger.Warn("runtime Execution result commit pending", "execution_id", i.ExecutionID)
 	} else if keepForSuspend {
 		archiveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), w.settings.CheckpointTimeout.Duration())

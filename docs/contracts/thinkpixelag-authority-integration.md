@@ -269,3 +269,20 @@ confirms usage. A successful observed turn also includes
 export. Only the digest enters the runtime event. This observation does not
 publish a checkpoint or replace the Session's Workspace. Callers must still
 verify compute release using the Execution status API.
+
+### Recorded one-call playback
+
+A governed execution-create request may set `replay_recording_digest` to the
+exact SHA-256 reference of the selected recording. AR binds the reference to
+the execution request and its persisted grant. This requires the bounded
+one-call model route and an authenticated TG control endpoint. The recording
+reference grants no additional authority.
+
+AR passes the reference when creating the trusted TG Run binding, authenticates
+`GET /mcp/tool-budget/v2` with the Run bearer, and requires the expected
+recording, Run, and finite open slot before starting the sandbox. During
+finalization `POST /mcp/tool-budget/v2` closes the slot and reports consumption
+and playback status. AR includes `replay_recording_digest` in the terminal event
+after confirming the receipt, model cost, and AG terminal report. A
+`diverged` status, or `unconsumed` after the harness completes, produces
+`execution.failed` with `reason_code` set to `REPLAY_DIVERGED`.

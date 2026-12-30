@@ -85,13 +85,14 @@ type liveTurn struct {
 }
 
 type TurnResult struct {
-	Completed, Stopped bool
-	Reason             string
-	Usage              *json.RawMessage
-	ModelCostNanoUSD   *uint64
-	ToolCalls          *uint64
-	WorkspaceDigest    string
-	Export             *control.CheckpointExport
+	Completed, Stopped    bool
+	Reason                string
+	Usage                 *json.RawMessage
+	ModelCostNanoUSD      *uint64
+	ToolCalls             *uint64
+	ReplayRecordingDigest string
+	WorkspaceDigest       string
+	Export                *control.CheckpointExport
 }
 
 func (l *executionRuntime) observeThread(f *agentdv1.Envelope) error {
@@ -314,6 +315,13 @@ func (h *Host) RunTurn(ctx context.Context, w postgres.ExecutionMaterialization,
 	if maxModelCostMicros != nil && (l.config.BudgetRoute == nil || (l.config.BudgetRoute.ToolName != "") != boundedTools) {
 		return result, ErrHost
 	}
+	var recordingDigest string
+	if w.Grant.External != nil {
+		recordingDigest = w.Grant.External.ReplayRecordingDigest
+	}
+	if recordingDigest != "" && !boundedTools {
+		return result, ErrHost
+	}
 	if boundedTools {
 		if export || w.Scope.Generation != 1 || w.ArtifactDigest == "" {
 			return result, ErrHost
@@ -321,6 +329,10 @@ func (h *Host) RunTurn(ctx context.Context, w postgres.ExecutionMaterialization,
 		budget, err := newRunToolBudget(l.config.MCPEndpoint, l.modelCA, w.Grant.External.RunID, w.Grant.ExpiresAt, mcpToken)
 		if err != nil {
 			return result, err
+		}
+		if recordingDigest != "" {
+			budget.recordingDigest = recordingDigest
+			budget.url = strings.TrimSuffix(budget.url, "/v1") + "/v2"
 		}
 		check, stop := context.WithTimeout(ctx, l.settings.MCPRequestTimeout.Duration())
 		_, err = budget.read(check, http.MethodGet)
@@ -340,6 +352,13 @@ func (h *Host) RunTurn(ctx context.Context, w postgres.ExecutionMaterialization,
 				return
 			}
 			result.ToolCalls = calls
+			if recordingDigest != "" && result.ModelCostNanoUSD != nil {
+				result.ReplayRecordingDigest = recordingDigest
+				if budget.playbackStatus == "diverged" || budget.playbackStatus == "unconsumed" && result.Completed {
+					result.Completed = false
+					result.Reason = "REPLAY_DIVERGED"
+				}
+			}
 		}()
 		export = true
 	}

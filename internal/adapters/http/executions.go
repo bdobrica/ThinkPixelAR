@@ -82,7 +82,7 @@ func createExecution(creator *executions.Creator, authenticate SessionAuthentica
 			return
 		}
 		for k, v := range fields {
-			if (k != "input" && k != "run_reference") || !jsonString(v) {
+			if (k != "input" && k != "run_reference" && k != "replay_recording_digest") || !jsonString(v) {
 				invalid()
 				return
 			}

@@ -123,6 +123,9 @@ func (*governedAuthority) Identity() authority.Identity {
 
 func (g *governedAuthority) admit(ctx context.Context, caller authority.Caller, req authority.Request, binding session.RuntimeBinding, run primitives.ID) (authority.Grant, error) {
 	approved := g.resolution.Binding
+	if req.ReplayRecordingDigest != "" && (g.config.ToolCalls != 1 || g.config.TGControlEndpoint == "" || g.config.TGControlTokenFile == "") {
+		return authority.Grant{}, authority.ErrDenied
+	}
 	if caller.TenantID != g.tenant || binding.AuthorityMode != approved.AuthorityMode || binding.AuthorityNamespace != approved.AuthorityNamespace ||
 		binding.AgentID != approved.AgentID || binding.AgentVersionID != approved.AgentVersionID || binding.RuntimeSpecDigest != approved.RuntimeSpecDigest || binding.RuntimeProfileDigest != approved.RuntimeProfileDigest {
 		return authority.Grant{}, authority.ErrDenied
@@ -136,7 +139,7 @@ func (g *governedAuthority) admit(ctx context.Context, caller authority.Caller, 
 		Image struct{ Digest string }
 	}
 	modelBudget, supported := g.executionLimits(claim.Envelope)
-	if json.Unmarshal(binding.RuntimeSpec, &image) != nil || string(claim.AgentID) != binding.AgentID || claim.VersionDigest != binding.AgentVersionID || claim.Envelope.ImageDigest != image.Image.Digest || !supported {
+	if json.Unmarshal(binding.RuntimeSpec, &image) != nil || string(claim.AgentID) != binding.AgentID || claim.VersionDigest != binding.AgentVersionID || claim.Envelope.ImageDigest != image.Image.Digest || !supported || req.ReplayRecordingDigest != "" && modelBudget == nil {
 		return authority.Grant{}, authority.ErrDenied
 	}
 	issued := time.Now().UTC()
@@ -150,7 +153,7 @@ func (g *governedAuthority) admit(ctx context.Context, caller authority.Caller, 
 	grant := authority.Grant{ID: claim.Envelope.ID, Mode: "thinkpixelag", Issuer: binding.AuthorityNamespace, PolicyDigest: claim.Envelope.PolicyDigest, Reason: "AG_RUN_CLAIMED",
 		TenantID: caller.TenantID, PrincipalDigest: caller.PrincipalDigest, SessionID: req.SessionID, SessionVersion: req.SessionVersion, Generation: req.Generation, RequestDigest: req.RequestDigest,
 		Runtime: binding, Profile: g.profile, ProfileDigest: binding.RuntimeProfileDigest, ImplementationDigest: g.resolution.ImplementationDigest, Implementation: g.resolution.Implementation,
-		IssuedAt: issued, ExpiresAt: claim.Deadline, External: &authority.ExternalGrant{RunID: run, LeaseID: claim.LeaseID, WorkerID: claim.WorkerID, Fence: claim.Fence, VersionDigest: claim.VersionDigest, AdmissionEvidence: evidence}}
+		IssuedAt: issued, ExpiresAt: claim.Deadline, External: &authority.ExternalGrant{RunID: run, LeaseID: claim.LeaseID, WorkerID: claim.WorkerID, Fence: claim.Fence, VersionDigest: claim.VersionDigest, AdmissionEvidence: evidence, ReplayRecordingDigest: req.ReplayRecordingDigest}}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if original := g.runs[run]; original != nil {
@@ -347,7 +350,7 @@ func (r *governedAuthorityRun) toolCredentialViaTG(ctx context.Context) ([]byte,
 		}
 		authToken = strings.TrimSpace(string(raw))
 	}
-	payload, _ := json.Marshal(map[string]any{
+	binding := map[string]any{
 		"tenant_id":     string(r.owner.tenant),
 		"subject":       string(c.SubjectID),
 		"agent_id":      string(r.claim.AgentID),
@@ -355,7 +358,11 @@ func (r *governedAuthorityRun) toolCredentialViaTG(ctx context.Context) ([]byte,
 		"run_id":        string(r.claim.RunID),
 		"workload_id":   string(r.claim.WorkerID),
 		"expires_at":    r.grant.ExpiresAt.UTC(),
-	})
+	}
+	if digest := r.grant.External.ReplayRecordingDigest; digest != "" {
+		binding["replay_recording_digest"] = digest
+	}
+	payload, _ := json.Marshal(binding)
 	endpoint := strings.TrimSuffix(c.TGControlEndpoint, "/")
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint+"/v1/trusted/run-bindings", bytes.NewReader(payload))
 	if err != nil {
@@ -365,7 +372,9 @@ func (r *governedAuthorityRun) toolCredentialViaTG(ctx context.Context) ([]byte,
 	if authToken != "" {
 		req.Header.Set("Authorization", "Bearer "+authToken)
 	}
-	client := &http.Client{Timeout: 15 * time.Second}
+	client := &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, nil, err

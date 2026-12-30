@@ -1662,6 +1662,11 @@
             "type": "string",
             "maxLength": 256
           },
+          "replay_recording_digest": {
+            "type": "string",
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "description": "Exact recording for a governed one-call replay Run."
+          },
           "input": {
             "type": "string",
             "minLength": 1,

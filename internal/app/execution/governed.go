@@ -61,7 +61,7 @@ func (c *Creator) prepareGoverned(ctx context.Context, caller Caller, sid primit
 	if err != nil || result.Replayed {
 		return authority.Grant{}, result, err
 	}
-	g, err := c.governed(ctx, authority.Caller{TenantID: caller.TenantID, PrincipalDigest: caller.PrincipalDigest}, authority.Request{SessionID: sid, SessionVersion: version, Generation: generation, KeyDigest: scope.KeyDigest, RequestDigest: digest}, binding, run)
+	g, err := c.governed(ctx, authority.Caller{TenantID: caller.TenantID, PrincipalDigest: caller.PrincipalDigest}, authority.Request{SessionID: sid, SessionVersion: version, Generation: generation, KeyDigest: scope.KeyDigest, RequestDigest: digest, ReplayRecordingDigest: request.ReplayRecordingDigest}, binding, run)
 	switch {
 	case errors.Is(err, authority.ErrDenied):
 		return authority.Grant{}, Result{}, ErrDenied
@@ -95,6 +95,7 @@ func VerifyGovernedBinding(e *domain.Execution, s *session.Session) (authority.G
 	if err != nil || !bytes.Equal(canonicalRaw, encoded) || b.AuthorityMode != "THINKPIXEL_AG" || g.Mode != "thinkpixelag" || g.Issuer != b.AuthorityNamespace ||
 		g.TenantID != e.TenantID() || s.TenantID() != g.TenantID || g.SessionID != b.SessionID || g.SessionID != s.ID() || g.Generation != b.SessionGeneration || g.SessionVersion == 0 ||
 		string(x.RunID) != b.ExternalRunID || b.ExternalRunID != b.AuthorityReference || x.VersionDigest != b.AgentVersionID || x.Fence == 0 || len(x.AdmissionEvidence) == 0 ||
+		(x.ReplayRecordingDigest != "" && !digestPattern.MatchString(x.ReplayRecordingDigest)) ||
 		!digestPattern.MatchString(g.PrincipalDigest) || !digestPattern.MatchString(g.RequestDigest) || !sameRuntime(g.Runtime, s.Binding()) || b.AgentID != g.Runtime.AgentID || b.AgentVersionID != g.Runtime.AgentVersionID ||
 		!e.Deadline().Truncate(time.Microsecond).Equal(g.ExpiresAt.Truncate(time.Microsecond)) || g.IssuedAt.IsZero() || !g.ExpiresAt.After(g.IssuedAt) {
 		return authority.Grant{}, ErrInvalidBinding

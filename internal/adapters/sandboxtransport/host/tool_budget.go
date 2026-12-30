@@ -15,11 +15,13 @@ import (
 )
 
 type runToolBudget struct {
-	url      string
-	http     *http.Client
-	run      primitives.ID
-	deadline time.Time
-	token    []byte
+	url             string
+	http            *http.Client
+	run             primitives.ID
+	deadline        time.Time
+	token           []byte
+	recordingDigest string
+	playbackStatus  string
 }
 
 func newRunToolBudget(endpoint, ca string, run primitives.ID, deadline time.Time, token []byte) (*runToolBudget, error) {
@@ -42,7 +44,7 @@ func newRunToolBudget(endpoint, ca string, run primitives.ID, deadline time.Time
 	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}
-	return &runToolBudget{u.String(), client, run, deadline, token}, nil
+	return &runToolBudget{url: u.String(), http: client, run: run, deadline: deadline, token: token}, nil
 }
 
 func (b *runToolBudget) read(ctx context.Context, method string) (*uint64, error) {
@@ -58,12 +60,14 @@ func (b *runToolBudget) read(ctx context.Context, method string) (*uint64, error
 	}
 	defer res.Body.Close()
 	var out struct {
-		Version  string        `json:"schema_version"`
-		Run      primitives.ID `json:"run_id"`
-		Limit    int           `json:"tool_calls_limit"`
-		Used     *uint64       `json:"tool_calls_used"`
-		Deadline time.Time     `json:"expires_at"`
-		Closed   *bool         `json:"closed"`
+		Version         string        `json:"schema_version"`
+		Run             primitives.ID `json:"run_id"`
+		Limit           int           `json:"tool_calls_limit"`
+		Used            *uint64       `json:"tool_calls_used"`
+		Deadline        time.Time     `json:"expires_at"`
+		RecordingDigest string        `json:"recording_digest"`
+		PlaybackStatus  string        `json:"playback_status"`
+		Closed          *bool         `json:"closed"`
 	}
 	raw, err := io.ReadAll(io.LimitReader(res.Body, 4097))
 	if err != nil || len(raw) > 4096 || res.StatusCode != http.StatusOK {
@@ -71,15 +75,24 @@ func (b *runToolBudget) read(ctx context.Context, method string) (*uint64, error
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
+	version := "1.0.0"
+	if b.recordingDigest != "" {
+		version = "2.0.0"
+	}
 	if decoder.Decode(&out) != nil || decoder.Decode(new(any)) != io.EOF ||
-		out.Version != "1.0.0" || out.Run != b.run || out.Limit != 1 ||
+		out.Version != version || out.RecordingDigest != b.recordingDigest || out.Run != b.run || out.Limit != 1 ||
 		out.Deadline.IsZero() || out.Deadline.After(b.deadline) || out.Closed == nil {
 		return nil, ErrHost
 	}
-	if method == http.MethodGet && !*out.Closed && out.Used == nil && time.Now().Before(out.Deadline) {
+	if method == http.MethodGet && !*out.Closed && out.Used == nil && out.PlaybackStatus == "" && time.Now().Before(out.Deadline) {
 		return nil, nil
 	}
 	if method == http.MethodPost && *out.Closed && out.Used != nil && *out.Used <= 1 {
+		if b.recordingDigest == "" && out.PlaybackStatus != "" || b.recordingDigest != "" &&
+			!(out.PlaybackStatus == "diverged" || out.PlaybackStatus == "unconsumed" || out.PlaybackStatus == "matched" && *out.Used == 1) {
+			return nil, ErrHost
+		}
+		b.playbackStatus = out.PlaybackStatus
 		return out.Used, nil
 	}
 	return nil, ErrHost

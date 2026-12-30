@@ -48,8 +48,9 @@ type LocalAdmission interface {
 
 type GovernedAdmission func(context.Context, authority.Caller, authority.Request, session.RuntimeBinding, primitives.ID) (authority.Grant, error)
 type CreateRequest struct {
-	Input        string `json:"input"`
-	RunReference string `json:"run_reference,omitempty"`
+	Input                 string `json:"input"`
+	RunReference          string `json:"run_reference,omitempty"`
+	ReplayRecordingDigest string `json:"replay_recording_digest,omitempty"`
 }
 
 // Access must check current tenant and Session execution/disclosure policy on
@@ -113,8 +114,11 @@ func (c *Creator) Create(ctx context.Context, caller Caller, sid primitives.ID, 
 	if !keyPattern.MatchString(key) || version == 0 || version > math.MaxInt64 || len(r.Input) == 0 || len(r.Input) > 262144 || !utf8.ValidString(r.Input) {
 		return result, ErrInvalid
 	}
-	if (r.RunReference != "") != (c.governed != nil) {
+	if (r.RunReference != "") != (c.governed != nil) || r.ReplayRecordingDigest != "" && c.governed == nil {
 		return result, ErrUnsupported
+	}
+	if r.ReplayRecordingDigest != "" && !digestPattern.MatchString(r.ReplayRecordingDigest) {
+		return result, ErrInvalid
 	}
 	raw, _ := json.Marshal(struct {
 		SessionID primitives.ID
