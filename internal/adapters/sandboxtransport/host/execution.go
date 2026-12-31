@@ -558,6 +558,10 @@ func (h *Host) RunTurn(ctx context.Context, w postgres.ExecutionMaterialization,
 	for {
 		select {
 		case <-ctx.Done():
+			if result.Completed {
+				result.Completed = false
+				result.Reason = "HARNESS_STOP_UNCONFIRMED"
+			}
 			return result, ctx.Err()
 		case terminal := <-t.terminal:
 			result = terminal
@@ -568,6 +572,14 @@ func (h *Host) RunTurn(ctx context.Context, w postgres.ExecutionMaterialization,
 			outcome, e := l.policy.CommandOutcome(ctx, scope.TenantID, scope.SandboxID, stop, stopDigest)
 			if e != nil && !errors.Is(e, transport.ErrCommandNotFound) {
 				return result, e
+			}
+			if outcome == transport.DispatchUnknown {
+				// The authenticated STOP failure has already been persisted.
+				// Finalize and release this Sandbox without waiting for the grant
+				// deadline or replaying a command with an ambiguous outcome.
+				result.Completed = false
+				result.Reason = "HARNESS_STOP_UNCONFIRMED"
+				return result, ErrHost
 			}
 			if outcome == transport.DispatchAcknowledged {
 				result.Stopped = true

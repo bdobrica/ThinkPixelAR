@@ -185,6 +185,12 @@ are retried through the existing provider with the same operation ID after AR
 restart. Provider failure leaves cleanup pending; uncertainty never becomes a
 successful deletion report.
 
+After a reported turn result, an authenticated STOP failure ends the execution
+with `HARNESS_STOP_UNCONFIRMED` and schedules Sandbox release immediately. A
+completed turn that reaches its deadline without confirmed STOP has the same
+failure reason. Check `compute_release_confirmed` separately for provider
+confirmation that the Sandbox is gone.
+
 Inspect pending `sandbox.recover` work and the existing cleanup intent state.
 A recovery request is **not a running replacement**. Ambiguous command outcomes
 remain PENDING/UNKNOWN until a durable safety decision is implemented; do not
