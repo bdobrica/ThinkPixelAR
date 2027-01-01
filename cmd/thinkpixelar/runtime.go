@@ -36,27 +36,29 @@ var errRuntimeConfig = errors.New("invalid or unqualified runtime configuration"
 type runtimeConfig struct {
 	Version int
 	kubeworkspace.LocalQualification
-	UserID, GroupID int64
-	Artifact        *kubeworkspace.InitialArtifact
-	Checkpoint      *checkpointConfig
-	Governed        *governedAuthorityConfig
+	UserID, GroupID  int64
+	Artifact         *kubeworkspace.InitialArtifact
+	ObserveWorkspace bool
+	Checkpoint       *checkpointConfig
+	Governed         *governedAuthorityConfig
 }
 
 type workspaceScope struct{}
 
 type runtimeWorker struct {
-	tenant, owner  primitives.ID
-	store          *postgres.Store
-	catalog        *sessionruntimes.Catalog
-	creator        *workspaces.EmptyCreator
-	storage        kubeworkspace.StorageConfig
-	workspaceBytes int64
-	logger         *slog.Logger
-	authority      *local.Authority
-	artifact       *kubeworkspace.InitialArtifact
-	checkpoints    *checkpointArchive
-	governed       *governedAuthority
-	settings       config.RuntimeSettings
+	tenant, owner    primitives.ID
+	store            *postgres.Store
+	catalog          *sessionruntimes.Catalog
+	creator          *workspaces.EmptyCreator
+	storage          kubeworkspace.StorageConfig
+	workspaceBytes   int64
+	logger           *slog.Logger
+	authority        *local.Authority
+	artifact         *kubeworkspace.InitialArtifact
+	observeWorkspace bool
+	checkpoints      *checkpointArchive
+	governed         *governedAuthority
+	settings         config.RuntimeSettings
 }
 
 func openRuntime(ctx context.Context, path string, cfg config.Config, store *postgres.Store, db *sql.DB, catalog *sessionruntimes.Catalog, options *httpadapter.Options) (*runtimeWorker, error) {
@@ -79,7 +81,8 @@ func openRuntime(ctx context.Context, path string, cfg config.Config, store *pos
 	if dec.Decode(&d) != nil || dec.Decode(new(any)) != io.EOF || d.Version != 1 || d.NamespaceUID == "" || d.RuntimeClass == "" || d.RuntimeClassUID == "" || d.RuntimeHandler == "" || d.StorageClass == "" || d.StorageClassUID == "" || d.StorageProvisioner == "" || d.UserID <= 0 || d.GroupID <= 0 {
 		return nil, errRuntimeConfig
 	}
-	if d.Artifact != nil && d.Artifact.File == "" {
+	if d.Artifact != nil && d.Artifact.File == "" || d.ObserveWorkspace &&
+		(d.Artifact == nil || d.Checkpoint != nil || d.Governed == nil || d.Governed.ToolCalls != 0) {
 		return nil, errRuntimeConfig
 	}
 	kc, err := cfg.KubernetesConfig()
@@ -247,7 +250,7 @@ func openRuntime(ctx context.Context, path string, cfg config.Config, store *pos
 	if err != nil {
 		return nil, err
 	}
-	return &runtimeWorker{tenant: tenant, owner: owner, store: store, catalog: catalog, creator: creator, storage: storage, workspaceBytes: profile.Storage.WorkspaceBytes, logger: options.Logger, authority: localAuthority, artifact: d.Artifact, checkpoints: archive, governed: governed, settings: cfg.Runtime}, nil
+	return &runtimeWorker{tenant: tenant, owner: owner, store: store, catalog: catalog, creator: creator, storage: storage, workspaceBytes: profile.Storage.WorkspaceBytes, logger: options.Logger, authority: localAuthority, artifact: d.Artifact, observeWorkspace: d.ObserveWorkspace, checkpoints: archive, governed: governed, settings: cfg.Runtime}, nil
 }
 
 type runtimeAdmission struct{ *local.Authority }

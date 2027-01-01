@@ -333,6 +333,7 @@ type ExecutionMeasurements struct {
 	ModelCostNanoUSD      *uint64          `json:"model_cost_nano_usd,omitempty"`
 	ToolCalls             *uint64          `json:"tool_calls,omitempty"`
 	WorkspaceDigest       string           `json:"final_workspace_artifact_digest,omitempty"`
+	WorkspaceFile         string           `json:"final_workspace_artifact_file,omitempty"`
 	ReplayRecordingDigest string           `json:"replay_recording_digest,omitempty"`
 }
 

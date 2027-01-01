@@ -70,18 +70,18 @@ type executionRuntime struct {
 }
 
 type liveTurn struct {
-	binding        Binding
-	record         func(context.Context, runtimeevent.Type, []byte) error
-	sequence       uint64
-	tail           map[primitives.ID]string
-	terminal       chan TurnResult
-	started, ended bool
-	usage          json.RawMessage
-	export         *control.CheckpointExport
-	artifactDigest string
-	boundedTools   bool
-	threadID       string
-	start          func(context.Context) error
+	binding               Binding
+	record                func(context.Context, runtimeevent.Type, []byte) error
+	sequence              uint64
+	tail                  map[primitives.ID]string
+	terminal              chan TurnResult
+	started, ended        bool
+	usage                 json.RawMessage
+	export                *control.CheckpointExport
+	artifactDigest        string
+	allowWorkspaceChanges bool
+	threadID              string
+	start                 func(context.Context) error
 }
 
 type TurnResult struct {
@@ -122,7 +122,7 @@ func (l *executionRuntime) observeExport(ctx context.Context, f *agentdv1.Envelo
 	defer l.mu.Unlock()
 	t := l.active[primitives.ID(f.Binding.SandboxBindingId)]
 	if t == nil || t.binding.TenantID != primitives.ID(f.Binding.TenantId) || !t.ended || t.export != nil ||
-		(!t.boundedTools && t.artifactDigest != sandbox.Digest(export.Workspace)) || t.threadID != export.Codex.ThreadID {
+		(!t.allowWorkspaceChanges && t.artifactDigest != sandbox.Digest(export.Workspace)) || t.threadID != export.Codex.ThreadID {
 		return ErrHost
 	}
 	start := t.binding.Commands[0]
@@ -291,7 +291,7 @@ func (l *executionRuntime) observe(ctx context.Context, f *agentdv1.Envelope) er
 // RunTurn ties one authenticated START and EXECUTE to the reserved Attempt.
 // The return value reports completion only after STOP was acknowledged and the
 // model credential was retired. An uncertain command is never repeated.
-func (h *Host) RunTurn(ctx context.Context, w postgres.ExecutionMaterialization, storageDigest string, export bool, restore *agentd.RestorePin, mcpToken []byte, maxModelCostMicros *uint64, beforeStart func(context.Context) error, record func(context.Context, runtimeevent.Type, []byte) error) (result TurnResult, err error) {
+func (h *Host) RunTurn(ctx context.Context, w postgres.ExecutionMaterialization, storageDigest string, export, observeWorkspace bool, restore *agentd.RestorePin, mcpToken []byte, maxModelCostMicros *uint64, beforeStart func(context.Context) error, record func(context.Context, runtimeevent.Type, []byte) error) (result TurnResult, err error) {
 	l := h.execution
 	result.Reason = "MATERIALIZATION_FAILED"
 	if l == nil || record == nil || !slices.Contains(l.host.Tenants, w.Scope.TenantID) ||
@@ -312,14 +312,21 @@ func (h *Host) RunTurn(ctx context.Context, w postgres.ExecutionMaterialization,
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	boundedTools := maxModelCostMicros != nil && len(mcpToken) != 0
-	if maxModelCostMicros != nil && (l.config.BudgetRoute == nil || (l.config.BudgetRoute.ToolName != "") != boundedTools) {
-		return result, ErrHost
+	if maxModelCostMicros != nil {
+		route := l.config.BudgetRoute
+		if route == nil || (route.ToolName != "") != (boundedTools || observeWorkspace) ||
+			observeWorkspace && route.ToolNamespace != "" {
+			return result, ErrHost
+		}
 	}
 	var recordingDigest string
 	if w.Grant.External != nil {
 		recordingDigest = w.Grant.External.ReplayRecordingDigest
 	}
 	if recordingDigest != "" && !boundedTools {
+		return result, ErrHost
+	}
+	if observeWorkspace && (export || boundedTools || maxModelCostMicros == nil || w.Scope.Generation != 1 || w.ArtifactDigest == "" || w.ArtifactFile == "") {
 		return result, ErrHost
 	}
 	if boundedTools {
@@ -360,8 +367,9 @@ func (h *Host) RunTurn(ctx context.Context, w postgres.ExecutionMaterialization,
 				}
 			}
 		}()
-		export = true
 	}
+	observeWorkspace = observeWorkspace || boundedTools
+	export = export || observeWorkspace
 	template, err := agentsandbox.NewCodingTemplate(w.Grant.Runtime.RuntimeProfileSnapshot, l.config.Template,
 		func(_ runtimeprofile.Profile, _ agentsandbox.CodingTemplateConfig) error {
 			actual, err := l.provider.Capabilities(ctx)
@@ -524,7 +532,7 @@ func (h *Host) RunTurn(ctx context.Context, w postgres.ExecutionMaterialization,
 		{Kind: agentdv1.Command_EXECUTE, OperationID: string(execute), ConfigurationDigest: cfgDigest, HarnessHandle: handle, Deadline: deadline, Payload: payload},
 		{Kind: agentdv1.Command_STOP, OperationID: string(stop), ConfigurationDigest: cfgDigest, HarnessHandle: handle, Deadline: deadline, WaitForTurn: true},
 	}
-	t := &liveTurn{record: record, tail: map[primitives.ID]string{}, terminal: make(chan TurnResult, 1), artifactDigest: w.ArtifactDigest, boundedTools: boundedTools, start: beforeStart}
+	t := &liveTurn{record: record, tail: map[primitives.ID]string{}, terminal: make(chan TurnResult, 1), artifactDigest: w.ArtifactDigest, allowWorkspaceChanges: observeWorkspace, start: beforeStart}
 	defer func() {
 		l.mu.Lock()
 		delete(l.active, scope.SandboxID)
@@ -591,7 +599,7 @@ func (h *Host) RunTurn(ctx context.Context, w postgres.ExecutionMaterialization,
 					result.Reason = "CHECKPOINT_EXPORT_UNCONFIRMED"
 					return result, ErrHost
 				}
-				if boundedTools {
+				if observeWorkspace {
 					result.WorkspaceDigest = sandbox.Digest(result.Export.Workspace)
 					clear(result.Export.Workspace)
 					clear(result.Export.Codex.Rollout)

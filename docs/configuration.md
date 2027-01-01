@@ -250,3 +250,13 @@ host configuration to an object with `provider_id`, `model_id`, and
 `max_output_tokens` for the approved LLMGW route. Set `Execution.Model` to the
 exact pinned provider model. The Run must contain the matching zero tool grant
 and a USD micro-unit budget. See the [governed integration contract](contracts/thinkpixelag-authority-integration.md#model-only-governed-evaluation).
+
+For a dedicated shadow lane that observes a sandbox-local write, set
+`ObserveWorkspace: true` in the protected Workspace configuration. The lane
+requires `Governed.ToolCalls: 0` and an immutable single-file `Artifact`
+with an explicit `File`. Omit `Checkpoint` and keep serving-state storage,
+routes and credentials outside the lane. Configure `Execution.BudgetRoute.tool_name`
+for the approved top-level client-side local function, with an empty
+`tool_namespace`. Keep the host-only `MCPEndpoint` outside the lane's egress
+policy. The observation is disabled by default.
+[Workspace observation contract](contracts/thinkpixelag-authority-integration.md#observe-one-sandbox-local-workspace-file)

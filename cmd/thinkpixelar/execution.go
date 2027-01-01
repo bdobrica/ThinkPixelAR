@@ -105,7 +105,7 @@ func (w *runtimeWorker) runExecution(ctx context.Context, h *agentdhost.Host) {
 		checkpoint = false
 	}
 	if turnErr == nil {
-		result, turnErr = h.RunTurn(turnCtx, turn, w.storage.ConfigurationDigest, checkpoint, restore, mcpToken, maxModelCostMicros, beforeStart,
+		result, turnErr = h.RunTurn(turnCtx, turn, w.storage.ConfigurationDigest, checkpoint, w.observeWorkspace, restore, mcpToken, maxModelCostMicros, beforeStart,
 			func(ctx context.Context, kind runtimeevent.Type, payload []byte) error {
 				if kind == "execution.started" && maxModelCostMicros != nil &&
 					turn.Scope.Generation == 1 && turn.ArtifactDigest != "" {
@@ -138,9 +138,17 @@ func (w *runtimeWorker) runExecution(ctx context.Context, h *agentdhost.Host) {
 		result.Completed = false
 		result.Reason = "LOCAL_GRANT_RETIREMENT_UNCONFIRMED"
 	}
+	var workspaceFile string
+	if w.observeWorkspace {
+		if result.Completed && turnErr == nil && result.WorkspaceDigest != "" {
+			workspaceFile = turn.ArtifactFile
+		} else {
+			result.WorkspaceDigest = ""
+		}
+	}
 	keepForSuspend := checkpoint && result.Export != nil && result.Completed && turnErr == nil
 	if err = w.store.FinishExecutionMaterialization(final, turn, result.Completed && turnErr == nil, result.Stopped, keepForSuspend, result.Reason, postgres.ExecutionMeasurements{Usage: result.Usage, ModelCostNanoUSD: result.ModelCostNanoUSD,
-		ToolCalls: result.ToolCalls, WorkspaceDigest: result.WorkspaceDigest, ReplayRecordingDigest: result.ReplayRecordingDigest}, time.Now().UTC()); err != nil {
+		ToolCalls: result.ToolCalls, WorkspaceDigest: result.WorkspaceDigest, WorkspaceFile: workspaceFile, ReplayRecordingDigest: result.ReplayRecordingDigest}, time.Now().UTC()); err != nil {
 		w.logger.Warn("runtime Execution result commit pending", "execution_id", i.ExecutionID)
 	} else if keepForSuspend {
 		archiveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), w.settings.CheckpointTimeout.Duration())

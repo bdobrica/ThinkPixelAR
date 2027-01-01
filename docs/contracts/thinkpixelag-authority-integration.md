@@ -270,6 +270,30 @@ export. Only the digest enters the runtime event. This observation does not
 publish a checkpoint or replace the Session's Workspace. Callers must still
 verify compute release using the Execution status API.
 
+### Observe one sandbox-local Workspace file
+
+A dedicated, isolated zero-tool lane can set `ObserveWorkspace` in its
+protected Workspace configuration. Use the approved first-generation,
+single-file artifact initializer and disable durable checkpoint publication.
+The lane must exclude serving-state mounts, credentials and network routes.
+The immutable initializer supplies the one approved filename. The Run bound
+to that Session still has a zero-tool grant and a model cost ceiling. Configure
+the LLMGW BudgetRoute with one qualified, unnamespaced, client-executed local
+function. Use a model profile that declares that function in the top-level
+Responses `tools` array. The budgeted gateway advertises only that function,
+and local sandbox permissions govern its execution. The required host-only
+MCP URL stays outside the guest configuration. This lane has no TG egress
+and receives no TG credential.
+
+The STOP observation reuses the bounded Workspace export. AR checks the
+fenced attempt, regular file, single-file layout and credential exclusions.
+The file can differ from its initializer. After acknowledged STOP the
+`execution.completed` payload reports `final_workspace_artifact_digest` and
+`final_workspace_artifact_file` for the configured artifact. AR discards the
+exported bytes and does not publish a checkpoint. Callers must still confirm
+compute release. File inspection remains a scoped read through the lane's
+Workspace storage operator.
+
 ### Recorded one-call playback
 
 A governed execution-create request may set `replay_recording_digest` to the
