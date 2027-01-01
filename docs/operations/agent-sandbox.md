@@ -54,9 +54,10 @@ ssh -o ExitOnForwardFailure=yes -L 18001:127.0.0.1:18001 pi@k3spi \
 In another shell:
 
 ```sh
-THINKPIXELAR_TEST_KUBE_API=http://127.0.0.1:18001 \
-THINKPIXELAR_TEST_NODE=k3spi-02 \
-THINKPIXELAR_TEST_RUNTIME_CLASS=kata-qemu-runtime-rs-ar331 \
+export THINKPIXELAR_TEST_KUBE_API=http://127.0.0.1:18001
+export THINKPIXELAR_TEST_NODE=k3spi-02
+export THINKPIXELAR_TEST_WORKSPACE_CLASS=zfs-local
+export THINKPIXELAR_TEST_RUNTIME_CLASS=kata-qemu-runtime-rs-ar331
 make test-kas-lifecycle
 ```
 
@@ -67,7 +68,7 @@ the proxy inherit its operator access, so use it only on a trusted operator host
 The fixture selects the explicit ARM64 or amd64 homelab profile from the target
 node’s observed architecture and matching node label. Only ARM64 has been live
 tested here. It creates a unique restricted namespace, preinstalled deny-all policy,
-two local-path PVCs, an empty immutable bootstrap fixture Secret, and bounded
+two SSD-backed CSI PVCs through `zfs-local`, an empty immutable bootstrap fixture Secret, and bounded
 Kata sleep workloads. It explicitly exercises provider release; namespaces,
 policies, Secrets and PVCs remain for inspection. There is no broad teardown.
 Its own data is empty and no real bootstrap/provider credential is injected.
@@ -126,6 +127,8 @@ export THINKPIXELAR_TEST_SCRATCH_CLASS=ar-bounded-scratch-v1
 
 The two lifecycle tests together consume five fresh scratch slots. They verify
 new PVC/PV identities after compute replacement and scratch-PVC removal after
-release. Retained PVs are not automatically recycled. The durable Workspace
-fixture PVCs still use local-path and are not storage-capacity qualification.
+release. Reserve fresh scratch slots for future runs. The Workspace and
+vendor-state fixtures use the SSD-backed CSI class selected by
+`THINKPIXELAR_TEST_WORKSPACE_CLASS`. This lifecycle test verifies attachment and
+release. Storage capacity requires its own measurement.
 See [ADR-0021](../adr/0021-sandbox-capability-discovery.md) for discovery semantics.

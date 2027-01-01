@@ -79,8 +79,11 @@ func runLiveLifecycle(t *testing.T, nativeSuspend bool) {
 	t.Log("retained namespace:", namespace)
 	policy := &networking.NetworkPolicy{TypeMeta: metav1.TypeMeta{APIVersion: "networking.k8s.io/v1", Kind: "NetworkPolicy"}, ObjectMeta: metav1.ObjectMeta{Name: "deny-all", Namespace: namespace}, Spec: networking.NetworkPolicySpec{PodSelector: metav1.LabelSelector{}, PolicyTypes: []networking.PolicyType{networking.PolicyTypeIngress, networking.PolicyTypeEgress}}}
 	create(schema.GroupVersionResource{Group: "networking.k8s.io", Version: "v1", Resource: "networkpolicies"}, policy)
+	storage := os.Getenv("THINKPIXELAR_TEST_WORKSPACE_CLASS")
+	if storage == "" {
+		storage = "local-path"
+	}
 	for _, name := range []string{"workspace", "state"} {
-		storage := "local-path"
 		create(schema.GroupVersionResource{Version: "v1", Resource: "persistentvolumeclaims"}, &v1.PersistentVolumeClaim{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "PersistentVolumeClaim"}, ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}, Spec: v1.PersistentVolumeClaimSpec{StorageClassName: &storage, AccessModes: []v1.PersistentVolumeAccessMode{v1.ReadWriteOnce}, Resources: v1.VolumeResourceRequirements{Requests: v1.ResourceList{v1.ResourceStorage: resource.MustParse("1Gi")}}}})
 	}
 	immutable := true

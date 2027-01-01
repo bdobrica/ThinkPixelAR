@@ -68,8 +68,10 @@ the event's quoted state version as `If-Match`, and an idempotency key of at
 least 16 characters. Repeating the same request returns the original accepted
 Execution. Its current state is visible through `GET /v1/executions/{id}`.
 
-The local-path volumes are node-local storage. Their size requests identify
-the approved allocation and do not provide a filesystem quota or CSI snapshot.
+On the homelab, use `zfs-local` for new Workspace and vendor-state PVCs. Pin
+its current UID in `StorageClassUID` and set `StorageProvisioner` to
+`org.democratic-csi.local`. The StorageClass must use
+`WaitForFirstConsumer` and be available on the selected Kata node.
 
 See the [local Milestone 1 runbook](../../docs/operations/local-milestone-one.md)
 for the approved-file source, agentd and LLMGW setup, and the two-turn

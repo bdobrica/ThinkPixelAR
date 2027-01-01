@@ -80,6 +80,6 @@ Pods may retain claims until explicitly deleted.
 This intentionally small manual pool is a substrate test/evaluation option,
 not a dynamic storage controller or the durable WorkspaceProvider. Later service
 composition can supply a qualified dynamic backend through the same adapter
-boundary. Workspace/state local-path capacity is not a hard quota and is not
-promoted by this scratch fix. Production encryption/snapshots and cross-node
-recovery remain separate capabilities.
+boundary. Use the SSD-backed `zfs-local` CSI class for homelab Workspace and
+vendor-state PVCs. Qualify their capacity, encryption, snapshots, and recovery
+through the Workspace storage profile. [Workspace configuration](../../cmd/thinkpixelar/README.md#provision-a-workspace-and-admit-an-execution)

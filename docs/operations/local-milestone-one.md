@@ -34,7 +34,10 @@ and bounded resume through `thinkpixel-session-resume`.
    The separate admin URL accepts HTTPS or an authenticated loopback tunnel.
    Set the admin JWT file to mode `0600`. Keep both AR private keys and the
    gateway admin credential in trusted storage.
-5. In the Workspace configuration add `Artifact` with the opaque
+5. In the Workspace configuration select the SSD-backed `zfs-local`
+   StorageClass. Record its live UID in `StorageClassUID` and set
+   `StorageProvisioner` to `org.democratic-csi.local`. Create a fresh Session
+   to verify CSI provisioning on the selected Kata worker. Add `Artifact` with the opaque
    `Reference`, `Digest` (`sha256:` prefix), `Bytes` (maximum 64 KiB),
    `SecretName`, `SecretUID`, and `File` set to `context.txt` for this exercise. The named immutable Opaque Secret holds
    just `context.txt`. Add `Checkpoint` with an operator-owned mode `0700`
