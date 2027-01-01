@@ -21,6 +21,7 @@ import (
 	"github.com/bdobrica/ThinkPixelAR/internal/adapters/postgres"
 	"github.com/bdobrica/ThinkPixelAR/internal/adapters/sandboxtransport/control"
 	"github.com/bdobrica/ThinkPixelAR/internal/config/sessionruntimes"
+	"github.com/bdobrica/ThinkPixelAR/internal/domain/runtimeevent"
 	"github.com/bdobrica/ThinkPixelAR/internal/domain/runtimeprofile"
 	"github.com/bdobrica/ThinkPixelAR/internal/domain/session"
 	"github.com/bdobrica/ThinkPixelAR/internal/ports/authority"
@@ -34,6 +35,7 @@ type governedAuthorityConfig struct {
 	ToolCredentialDirectory                    string
 	TGControlEndpoint                          string
 	TGControlTokenFile                         string
+	ToolDiagnostics                            bool
 	MaxRunSeconds, ToolCalls                   uint64
 }
 
@@ -49,18 +51,22 @@ type governedAuthority struct {
 }
 
 type governedAuthorityRun struct {
-	owner              *governedAuthority
-	grant              authority.Grant
-	claim              thinkpixelag.Claim
-	mutating           sync.Mutex
-	lease              thinkpixelag.Lease
-	activeUntil        atomic.Int64
-	maxModelCostMicros *uint64
-	bound              *postgres.ExecutionMaterialization // Protected by the owner's mutex.
+	owner               *governedAuthority
+	grant               authority.Grant
+	claim               thinkpixelag.Claim
+	mutating            sync.Mutex
+	lease               thinkpixelag.Lease
+	activeUntil         atomic.Int64
+	maxModelCostMicros  *uint64
+	readToolDiagnostics func(context.Context, uint64) (*runtimeevent.ToolDiagnosticsReceipt, error)
+	bound               *postgres.ExecutionMaterialization // Protected by the owner's mutex.
 }
 
 func openGovernedAuthority(c governedAuthorityConfig, resolution sessionruntimes.Resolution, profile runtimeprofile.Profile, tenant primitives.ID, requestTimeout, heartbeatInterval time.Duration) (*governedAuthority, error) {
 	if _, err := primitives.ParseID(string(c.SubjectID)); err != nil || c.MaxRunSeconds == 0 {
+		return nil, errRuntimeConfig
+	}
+	if c.ToolDiagnostics && (c.ToolCalls != 1 || c.TGControlEndpoint == "" || c.TGControlTokenFile == "") {
 		return nil, errRuntimeConfig
 	}
 	if c.ToolCalls > 0 && c.TGControlEndpoint == "" {
@@ -123,6 +129,9 @@ func (*governedAuthority) Identity() authority.Identity {
 
 func (g *governedAuthority) admit(ctx context.Context, caller authority.Caller, req authority.Request, binding session.RuntimeBinding, run primitives.ID) (authority.Grant, error) {
 	approved := g.resolution.Binding
+	if g.config.ToolDiagnostics && req.ReplayRecordingDigest != "" {
+		return authority.Grant{}, authority.ErrDenied
+	}
 	if req.ReplayRecordingDigest != "" && (g.config.ToolCalls != 1 || g.config.TGControlEndpoint == "" || g.config.TGControlTokenFile == "") {
 		return authority.Grant{}, authority.ErrDenied
 	}
@@ -139,7 +148,7 @@ func (g *governedAuthority) admit(ctx context.Context, caller authority.Caller, 
 		Image struct{ Digest string }
 	}
 	modelBudget, supported := g.executionLimits(claim.Envelope)
-	if json.Unmarshal(binding.RuntimeSpec, &image) != nil || string(claim.AgentID) != binding.AgentID || claim.VersionDigest != binding.AgentVersionID || claim.Envelope.ImageDigest != image.Image.Digest || !supported || req.ReplayRecordingDigest != "" && modelBudget == nil {
+	if json.Unmarshal(binding.RuntimeSpec, &image) != nil || string(claim.AgentID) != binding.AgentID || claim.VersionDigest != binding.AgentVersionID || claim.Envelope.ImageDigest != image.Image.Digest || !supported || (req.ReplayRecordingDigest != "" || g.config.ToolDiagnostics) && modelBudget == nil {
 		return authority.Grant{}, authority.ErrDenied
 	}
 	issued := time.Now().UTC()
@@ -362,6 +371,12 @@ func (r *governedAuthorityRun) toolCredentialViaTG(ctx context.Context) ([]byte,
 	if digest := r.grant.External.ReplayRecordingDigest; digest != "" {
 		binding["replay_recording_digest"] = digest
 	}
+	if c.ToolDiagnostics {
+		binding["tool_diagnostics"] = true
+		if !validToolDiagnosticsControl(c.TGControlEndpoint) || len(authToken) < 16 || len(authToken) > 1024 {
+			return nil, nil, errRuntimeConfig
+		}
+	}
 	payload, _ := json.Marshal(binding)
 	endpoint := strings.TrimSuffix(c.TGControlEndpoint, "/")
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint+"/v1/trusted/run-bindings", bytes.NewReader(payload))
@@ -375,6 +390,11 @@ func (r *governedAuthorityRun) toolCredentialViaTG(ctx context.Context) ([]byte,
 	client := &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}
+	if c.ToolDiagnostics {
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.Proxy = nil
+		client.Transport = transport
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, nil, err
@@ -384,13 +404,17 @@ func (r *governedAuthorityRun) toolCredentialViaTG(ctx context.Context) ([]byte,
 		return nil, nil, errRuntimeConfig
 	}
 	var out struct {
-		Token string `json:"token"`
+		Token   string        `json:"token"`
+		RunID   primitives.ID `json:"run_id"`
+		Expires time.Time     `json:"expires_at"`
+		Version string        `json:"tool_diagnostics_version"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&out); err != nil || !control.ValidMCPToken([]byte(out.Token)) {
 		return nil, nil, errRuntimeConfig
 	}
 	runID := string(r.claim.RunID)
 	retire := func() error {
+		defer client.CloseIdleConnections()
 		delCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		delReq, err := http.NewRequestWithContext(delCtx, http.MethodDelete, endpoint+"/v1/trusted/run-bindings/"+runID, nil)
@@ -406,6 +430,14 @@ func (r *governedAuthorityRun) toolCredentialViaTG(ctx context.Context) ([]byte,
 		}
 		_ = delResp.Body.Close()
 		return nil
+	}
+	if c.ToolDiagnostics {
+		if out.Version != "1.0.0" || out.RunID != r.claim.RunID || !out.Expires.Equal(r.grant.ExpiresAt) {
+			return nil, retire, errRuntimeConfig
+		}
+		r.readToolDiagnostics = func(ctx context.Context, calls uint64) (*runtimeevent.ToolDiagnosticsReceipt, error) {
+			return readToolDiagnostics(ctx, client, endpoint, authToken, r.claim.RunID, calls)
+		}
 	}
 	return []byte(out.Token), retire, nil
 }

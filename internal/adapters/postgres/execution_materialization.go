@@ -329,13 +329,14 @@ func (s *Store) RecordTurnEvent(ctx context.Context, scope sandbox.Scope, kind r
 }
 
 type ExecutionMeasurements struct {
-	Usage                 *json.RawMessage                   `json:"usage,omitempty"`
-	ModelCostNanoUSD      *uint64                            `json:"model_cost_nano_usd,omitempty"`
-	ModelFallback         *runtimeevent.ModelFallbackReceipt `json:"model_fallback,omitempty"`
-	ToolCalls             *uint64                            `json:"tool_calls,omitempty"`
-	WorkspaceDigest       string                             `json:"final_workspace_artifact_digest,omitempty"`
-	WorkspaceFile         string                             `json:"final_workspace_artifact_file,omitempty"`
-	ReplayRecordingDigest string                             `json:"replay_recording_digest,omitempty"`
+	Usage                 *json.RawMessage                     `json:"usage,omitempty"`
+	ModelCostNanoUSD      *uint64                              `json:"model_cost_nano_usd,omitempty"`
+	ModelFallback         *runtimeevent.ModelFallbackReceipt   `json:"model_fallback,omitempty"`
+	ToolDiagnostics       *runtimeevent.ToolDiagnosticsReceipt `json:"tool_diagnostics,omitempty"`
+	ToolCalls             *uint64                              `json:"tool_calls,omitempty"`
+	WorkspaceDigest       string                               `json:"final_workspace_artifact_digest,omitempty"`
+	WorkspaceFile         string                               `json:"final_workspace_artifact_file,omitempty"`
+	ReplayRecordingDigest string                               `json:"replay_recording_digest,omitempty"`
 }
 
 // FinishExecutionMaterialization commits a terminal result and cleanup intent. On an

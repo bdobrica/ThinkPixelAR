@@ -325,3 +325,24 @@ and playback status. AR includes `replay_recording_digest` in the terminal event
 after confirming the receipt, model cost, and AG terminal report. A
 `diverged` status, or `unconsumed` after the harness completes, produces
 `execution.failed` with `reason_code` set to `REPLAY_DIVERGED`.
+
+### Governed one-call tool and guardrail receipts
+
+Set `Workspace.Governed.ToolDiagnostics` for a dedicated lane that already
+uses `Workspace.Governed.ToolCalls=1`, a bounded model route, and an
+isolated first-generation Workspace. Set `TGControlEndpoint` to TG's
+trusted HTTPS origin and `TGControlTokenFile` to the mounted control bearer.
+Use the normal system trust bundle for that origin, or point `SSL_CERT_FILE`
+at the deployment's trusted CA bundle. Literal loopback HTTP is also
+supported. Configure the matching mandatory `pre_tool_guardrail` profile
+in TG.
+
+AR requires a matching Run ID, expiration and 1.0.0 diagnostics support
+at binding time and confirms consumption through the regular v1 slot
+retirement. Before retiring the Run binding, AR reads its versioned tool
+diagnostics over the authenticated TG control interface. The terminal AR
+event carries the verified `tool_diagnostics` receipt alongside `tool_calls`,
+which keeps the observation with the same Run and attempt. A receipt that
+cannot be confirmed fails the execution with
+`TOOL_DIAGNOSTICS_UNCONFIRMED` when the turn would otherwise complete.
+The guest uses only the Run-scoped MCP bearer.

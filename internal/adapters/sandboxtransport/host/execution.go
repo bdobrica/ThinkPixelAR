@@ -90,6 +90,7 @@ type TurnResult struct {
 	Usage                 *json.RawMessage
 	ModelCostNanoUSD      *uint64
 	ModelFallback         *runtimeevent.ModelFallbackReceipt
+	ToolDiagnostics       *runtimeevent.ToolDiagnosticsReceipt
 	ToolCalls             *uint64
 	ReplayRecordingDigest string
 	WorkspaceDigest       string
