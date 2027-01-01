@@ -148,7 +148,7 @@ func (w *runtimeWorker) runExecution(ctx context.Context, h *agentdhost.Host) {
 	}
 	keepForSuspend := checkpoint && result.Export != nil && result.Completed && turnErr == nil
 	if err = w.store.FinishExecutionMaterialization(final, turn, result.Completed && turnErr == nil, result.Stopped, keepForSuspend, result.Reason, postgres.ExecutionMeasurements{Usage: result.Usage, ModelCostNanoUSD: result.ModelCostNanoUSD,
-		ToolCalls: result.ToolCalls, WorkspaceDigest: result.WorkspaceDigest, WorkspaceFile: workspaceFile, ReplayRecordingDigest: result.ReplayRecordingDigest}, time.Now().UTC()); err != nil {
+		ModelFallback: result.ModelFallback, ToolCalls: result.ToolCalls, WorkspaceDigest: result.WorkspaceDigest, WorkspaceFile: workspaceFile, ReplayRecordingDigest: result.ReplayRecordingDigest}, time.Now().UTC()); err != nil {
 		w.logger.Warn("runtime Execution result commit pending", "execution_id", i.ExecutionID)
 	} else if keepForSuspend {
 		archiveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), w.settings.CheckpointTimeout.Duration())

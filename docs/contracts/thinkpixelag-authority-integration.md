@@ -234,6 +234,21 @@ The authenticated response includes `compute_release_confirmed`. A true value
 requires a terminal Execution and an exact confirmed release for every recorded
 Sandbox binding. Workspaces remain independently owned by their Sessions.
 
+For a zero-tool profile approved for two native Responses routes, configure
+`Execution.BudgetRoute.Fallback` with the exact alternate provider ID, model
+ID, and provider model alias. The operator binds this deployment to an approved
+agent version declaring both models. AR requires LLMGW to acknowledge the
+complete `1.2.0` lifetime budget before starting the harness.
+
+After retiring the key, AR verifies the gateway's measured fallback count
+alongside the total and the complete budget pin. The optional
+`model_fallback` terminal event field uses receipt version `1.0.0` with
+`from_route`, `to_route`, `reason`, and `count`. Its
+`provider_unavailable` reason describes a disabled primary bypassed before
+dispatch. A zero count confirms the fallback profile produced no measured
+alternate dispatch. Missing usage or a missing count prevents a confirmed cost
+or fallback receipt for that profile.
+
 ## Budgeted execution with one governed tool call
 
 A governed worker configured with one tool call accepts an AG grant with

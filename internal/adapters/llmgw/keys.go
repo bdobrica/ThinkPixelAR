@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"reflect"
 	"regexp"
 	"strings"
 	"time"
@@ -131,7 +132,7 @@ func (k *Keys) mint(ctx context.Context, tenant, execution primitives.ID, deadli
 		// that identity so the caller can still retire it.
 		return Key{ID: created.ID}, ErrKeys
 	}
-	if budget != nil && (created.Budget == nil || *created.Budget != *budget || !strings.HasPrefix(created.Key, "sk-budget-")) {
+	if budget != nil && (!reflect.DeepEqual(created.Budget, budget) || !strings.HasPrefix(created.Key, "sk-budget-")) {
 		return Key{ID: created.ID}, ErrKeys
 	}
 	return Key{ID: created.ID, Secret: []byte(created.Key), budget: budget}, nil

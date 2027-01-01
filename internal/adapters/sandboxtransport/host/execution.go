@@ -89,6 +89,7 @@ type TurnResult struct {
 	Reason                string
 	Usage                 *json.RawMessage
 	ModelCostNanoUSD      *uint64
+	ModelFallback         *runtimeevent.ModelFallbackReceipt
 	ToolCalls             *uint64
 	ReplayRecordingDigest string
 	WorkspaceDigest       string
@@ -480,9 +481,10 @@ func (h *Host) RunTurn(ctx context.Context, w postgres.ExecutionMaterialization,
 			defer stop()
 			if budgeted {
 				for range 3 {
-					cost, retireErr := l.keys.RetireBudgeted(revoke, key)
+					receipt, retireErr := l.keys.RetireBudgeted(revoke, key)
 					if retireErr == nil {
-						result.ModelCostNanoUSD = &cost
+						result.ModelCostNanoUSD = &receipt.MeasuredNanoUSD
+						result.ModelFallback = receipt.Fallback
 						return
 					}
 				}
